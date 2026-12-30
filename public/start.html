@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Musikcountdown</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<body class="start">
+<header id="clock"><div class="inner">
+  <p id="name"></p><div id="digits" role="timer"></div><p id="clocknote"></p>
+</div></header>
+<main class="create">
+  <div class="pitch"><h1>Eure Playlist, ein Countdown, ein Song auf die Sekunde.</h1>
+  <p>Alle Gäste wünschen sich Musik vom Handy aus. Wenn der Countdown bei null ist, startet euer Song, danach geht die Playlist weiter.</p></div>
+  <form id="create" class="form panel">
+    <label>Name des Events<input name="name" required maxlength="80" placeholder="Silvester bei uns" autocomplete="off"></label>
+    <label>Countdown endet am<input name="target" type="datetime-local" step="1" required></label>
+    <label>Song zum Ende des Countdowns<input name="finale" inputmode="url" placeholder="YouTube-Link" autocomplete="off">
+      <small>Kannst du auch später festlegen. Ein Link mit Startzeit (&amp;t=30) beginnt an dieser Stelle.</small></label>
+    <label class="switch"><span>Silvester-Look<small>Nachthimmel und Feuerwerk für alle Gäste</small></span><input type="checkbox" role="switch" name="silvester"></label>
+    <label id="pw" hidden>Passwort zum Anlegen<input name="password" type="password" autocomplete="current-password"></label>
+    <p class="error" role="alert" hidden></p>
+    <button class="primary">Event anlegen</button>
+  </form>
+</main>
+<script src="/look.js"></script><script src="/start.js"></script></body></html>

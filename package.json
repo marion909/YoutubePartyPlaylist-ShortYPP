@@ -1,0 +1,9 @@
+{
+  "name": "musikcountdown",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gemeinsame YouTube-Playlist mit Countdown",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}

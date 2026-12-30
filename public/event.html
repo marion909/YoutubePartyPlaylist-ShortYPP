@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Musikcountdown</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<body class="event">
+<div id="offline" role="status" hidden>Verbindung unterbrochen. Neuer Versuch läuft.</div>
+<header id="clock">
+  <div class="fuse"></div>
+  <div class="inner"><h1 id="name"></h1><div id="digits" role="timer"></div><p id="clocknote"></p></div>
+  <button id="unfull" class="quiet">Vollbild beenden</button>
+</header>
+<main>
+  <section id="stage">
+    <div id="players" hidden><div class="slot" id="slotMain"><div id="ytMain"></div></div><div class="slot" id="slotFinale"><div id="ytFinale"></div></div></div>
+    <div id="now">
+      <img id="cover" alt="" hidden>
+      <div><p id="nowState"></p><h2 id="nowTitle"></h2><p id="nowMeta"></p></div>
+    </div>
+    <div class="row">
+      <button id="listen" class="quiet"></button>
+      <button id="pause" class="quiet" hidden></button>
+      <button id="skip" class="quiet ic ic-skip" hidden>Überspringen</button>
+      <button id="full" class="quiet ic ic-full" hidden>Vollbild</button>
+    </div>
+    <p id="hint"></p>
+  </section>
+  <section id="list" class="panel">
+    <form id="add">
+      <label for="url">Lied zur Playlist hinzufügen</label>
+      <div class="join"><input id="url" required maxlength="500" placeholder="Lied oder YouTube-Link" autocomplete="off" autocapitalize="off" enterkeyhint="search"><button class="primary">Suchen</button></div>
+      <label class="by">Dein Name (freiwillig)<input id="by" maxlength="30" autocomplete="nickname"></label>
+      <p id="addmsg" role="status"></p>
+      <a id="ytlink" class="ytlink" target="_blank" rel="noopener" hidden>Auf YouTube suchen</a>
+    </form>
+    <div id="found" hidden>
+      <div class="foundhead"><h2>Treffer auf YouTube</h2><button id="closefound" class="quiet" type="button">Schließen</button></div>
+      <ul id="results"></ul>
+    </div>
+    <h2 id="qhead"></h2>
+    <ol id="queue"></ol>
+  </section>
+  <section id="admin" hidden>
+    <details id="share" class="panel" open><summary>Gäste einladen</summary>
+      <div class="share"><div id="qr"></div>
+        <div><p>Wer diesen Link öffnet, sieht den Countdown und kann Titel hinzufügen.</p>
+        <input id="userlink" readonly aria-label="Link für Gäste"><button id="copyuser" class="primary">Gäste-Link kopieren</button></div></div>
+      <p>Der Admin-Link steuert alles. Gib ihn nur an Leute, die mit auflegen dürfen, und speichere ihn gut: Ohne ihn kommst du nicht mehr in die Verwaltung.</p>
+      <button id="copyadmin" class="quiet">Admin-Link kopieren</button>
+    </details>
+    <details id="history" class="panel"><summary>Verlauf</summary>
+      <p id="playsum" class="meta"></p><ul id="plays"></ul>
+    </details>
+    <details id="settings" class="panel"><summary>Einstellungen</summary>
+      <label class="switch"><span>Silvester-Look<small>Nachthimmel und Feuerwerk für alle Gäste. Gilt sofort.</small></span><input type="checkbox" role="switch" id="silvester"></label>
+      <form id="setform" class="form">
+        <label>Name des Events<input name="name" required maxlength="80"></label>
+        <label>Countdown endet am<input name="target" type="datetime-local" step="1"></label>
+        <div class="row" id="quick"><span>Oder ab jetzt:</span><button type="button" class="quiet" data-min="1">1 Min.</button><button type="button" class="quiet" data-min="5">5 Min.</button><button type="button" class="quiet" data-min="15">15 Min.</button><button type="button" class="quiet" data-min="60">1 Std.</button></div>
+        <label>Song zum Ende des Countdowns<input name="finale" inputmode="url" placeholder="YouTube-Link" autocomplete="off"><small id="finaletitle"></small></label>
+        <label class="check"><input type="checkbox" name="count">Die letzten Sekunden von 10 bis 0 laut mitzählen</label>
+        <label>Stimme zum Mitzählen<select name="voice"><option value="gruppe">Partygruppe</option><option value="mann">Männerstimme</option><option value="aufgedreht">Aufgedrehte Stimme</option><option value="geraet">Stimme des Geräts</option></select></label>
+        <div class="row"><button type="button" class="quiet" id="counttest">Zählen anhören</button><small id="countinfo" role="status"></small></div>
+        <label class="check"><input type="checkbox" name="resume">Unterbrochenen Titel nach dem Countdown-Song weiterspielen</label>
+        <label class="check"><input type="checkbox" name="repeat">Gespielte Titel wiederholen, wenn die Playlist leer ist</label>
+        <p class="error" role="alert" hidden></p>
+        <button class="primary">Einstellungen speichern</button>
+      </form>
+      <button id="delete" class="danger">Event löschen</button>
+    </details>
+  </section>
+</main>
+<div id="final" hidden aria-hidden="true"></div>
+<canvas id="burst" hidden aria-hidden="true"></canvas>
+<script src="/qrcode.js"></script><script src="/look.js"></script><script src="/event.js"></script></body></html>
