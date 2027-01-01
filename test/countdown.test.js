@@ -94,12 +94,12 @@ test('Titel auffrischen: Verschwundenes erst beim zweiten Mal raus, bei Störung
   const s = await state('alt-admin');
   const titles = Object.fromEntries(s.queue.map(i => [i.videoId[0], i.title]));
   assert.deepEqual(titles, { m: 'neu m', g: 'alt g', e: 'alt e', x: 'alt x' }); // h war schon vorgemerkt
-  assert.ok(s.queue.find(i => i.videoId[0] === 'g').missing);
   assert.equal(s.finale.title, 'alt g');
   assert.deepEqual((await post('alt-admin', 'plays')).body.items.map(i => i.title), ['alt g']);
   await sleep(500);
   const stored = JSON.parse(fs.readFileSync(path.join(dir, 'events', 'alt.json'), 'utf8'));
   assert.equal(stored.history[0].title, 'YouTube-Video ' + 'e'.repeat(11));
+  assert.ok(stored.queue.find(i => i.videoId[0] === 'g').missing);
 });
 
 test('hold vor null, Start bei null, Fortsetzung an derselben Stelle', async () => {

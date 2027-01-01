@@ -10,13 +10,14 @@
 |---|---|---|---|
 | E-Mail-Adresse, Passwort-Hash, Zeitpunkt der Zustimmung | Konto | Vertrag (Art. 6 Abs. 1 lit. b DSGVO) | bis zur Löschung des Kontos |
 | Unbestätigte Registrierungen | Bestätigung der Adresse | Vertrag | 48 Stunden |
-| Eventname, Playlist, Verlauf, freiwillig angegebene Namen | Betrieb des Events | Vertrag bzw. berechtigtes Interesse | bis zur Löschung des Events |
+| Eventname, Playlist, Verlauf, freiwillig angegebene Namen, Stimmen und Sperren (als Hash) | Betrieb des Events | Vertrag bzw. berechtigtes Interesse | bis zur Löschung des Events |
 | IP-Adresse | Schutz vor Missbrauch (Begrenzungen im Arbeitsspeicher, Server-Protokolle) | berechtigtes Interesse (lit. f) | [Dauer der Server-Protokolle] |
 
 Löscht du dein Konto unter „Meine Events“, werden deine Events mitgelöscht.
 
 ## Cookies und Speicher im Browser
 - Cookie `sid`: hält dich angemeldet (30 Tage), technisch notwendig.
+- Cookie `gid`: zufällige Kennung für Gäste eines Events (30 Tage), technisch notwendig, damit du deinen Wunsch zurückziehen und nur einmal je Titel abstimmen kannst. Gespeichert wird beim Event nur ein Hash, der sich je Event unterscheidet.
 - Lokaler Speicher: deine Zustimmung zu YouTube und dein freiwilliger Anzeigename.
 
 ## YouTube

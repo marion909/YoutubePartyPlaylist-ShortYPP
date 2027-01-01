@@ -32,6 +32,7 @@
       <label for="url">Lied zur Playlist hinzufügen</label>
       <div class="join"><input id="url" required maxlength="500" placeholder="Lied oder YouTube-Link" autocomplete="off" autocapitalize="off" enterkeyhint="search"><button class="primary">Suchen</button></div>
       <label class="by">Dein Name (freiwillig)<input id="by" maxlength="30" autocomplete="nickname"></label>
+      <p id="closed" class="meta" role="status" hidden></p>
       <p id="addmsg" role="status"></p>
       <a id="ytlink" class="ytlink" target="_blank" rel="noopener" hidden>Auf YouTube suchen</a>
     </form>
@@ -39,7 +40,9 @@
       <div class="foundhead"><h2>Treffer auf YouTube</h2><button id="closefound" class="quiet" type="button">Schließen</button></div>
       <ul id="results"></ul>
     </div>
+    <div id="waiting" hidden><h2 id="whead"></h2><ol id="pending"></ol></div>
     <h2 id="qhead"></h2>
+    <p id="place" class="meta" hidden></p>
     <ol id="queue"></ol>
   </section>
   <section id="admin" hidden>
@@ -56,6 +59,7 @@
     </details>
     <details id="settings" class="panel"><summary>Einstellungen</summary>
       <label class="switch"><span>Silvester-Look<small>Nachthimmel und Feuerwerk für alle Gäste. Gilt sofort.</small></span><input type="checkbox" role="switch" id="silvester"></label>
+      <label class="switch"><span>Playlist geschlossen<small>Gäste können nichts Neues wünschen, aber abstimmen. Gilt sofort.</small></span><input type="checkbox" role="switch" id="locked"></label>
       <form id="setform" class="form">
         <label>Name des Events<input name="name" required maxlength="80"></label>
         <label class="switch"><span>Mit Countdown</span><input type="checkbox" role="switch" name="timed"></label>
@@ -69,9 +73,12 @@
         <label class="check"><input type="checkbox" name="resume">Unterbrochenen Titel nach dem Countdown-Song weiterspielen</label>
         </div>
         <label class="check"><input type="checkbox" name="repeat">Gespielte Titel wiederholen, wenn die Playlist leer ist</label>
+        <label>Offene Wünsche je Gast<select name="limit"><option value="0">Unbegrenzt</option><option>1</option><option>2</option><option>3</option><option>5</option><option>10</option></select></label>
+        <label class="check"><input type="checkbox" name="approval">Wünsche erst nach meiner Freigabe in die Playlist</label>
         <p class="error" role="alert" hidden></p>
         <button class="primary">Einstellungen speichern</button>
       </form>
+      <button id="unban" class="quiet" hidden></button>
       <button id="delete" class="danger">Event löschen</button>
     </details>
   </section>

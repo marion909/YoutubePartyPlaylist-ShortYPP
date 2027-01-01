@@ -93,6 +93,10 @@ Gut 10 Sekunden vor null hält die Musik an und der Countdown-Song wird im Video
 
 **Silvester-Look:** Schalter ganz oben in den Einstellungen, gilt sofort für alle Gäste. Der Gruß „Prosit Neujahr“ mit Jahreszahl erscheint, wenn der Countdown am 1. Jänner um 0 Uhr endet.
 
+**Wünsche und Abstimmen:** Gäste stimmen mit „▲“ für fremde Titel; mehr Stimmen rücken nach oben. Den eigenen Wunsch können sie zurückziehen, solange er nicht läuft. Admins setzen über „⋯“ Titel fest („Als Nächstes“, „Festsetzen“, „Hoch“, „Runter“); festgesetzte Titel stehen immer vor den Stimmen.
+
+**Moderation** (in den Einstellungen): Playlist schließen (Abstimmen geht weiter), offene Wünsche je Gast begrenzen, Wünsche erst freigeben. Über „⋯“ lässt sich ein Gast für dieses Event sperren; seine offenen Wünsche und Stimmen verschwinden. „Gast“ heißt hier ein Browser: Wer seine Cookies löscht, zählt als neuer Gast. Dagegen helfen Freigabe und Schließen.
+
 **Verlauf:** Nur für Admins. Gezählt wird ein Titel, sobald er zu laufen beginnt, auch wenn er danach übersprungen wird.
 
 ## Aktualisieren

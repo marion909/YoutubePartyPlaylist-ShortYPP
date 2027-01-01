@@ -22,6 +22,7 @@ const now = () => Date.now() + offset;
 // Vor der Zustimmung wird nichts von YouTube geladen
 let ytOk = store.get('youtube') === 'ok';
 document.body.classList.toggle('noyt', !ytOk);
+document.body.classList.toggle('boss', isAdmin);
 
 async function api(action, data = {}) {
   let r;
@@ -107,7 +108,10 @@ function render() {
     const f = $('setform').elements;
     $('claim').hidden = !(loggedIn && S.owned === false);
     $('finaletitle').textContent = S.finale ? S.finale.title : 'Noch kein Song festgelegt.';
-    const key = JSON.stringify([S.name, S.target, S.finale?.videoId, S.finale?.start, S.resume, S.repeat, S.count, S.voice]);
+    $('locked').checked = S.locked;
+    $('unban').hidden = !S.bans;
+    $('unban').textContent = `Alle Sperren aufheben (${S.bans})`;
+    const key = JSON.stringify([S.name, S.target, S.finale?.videoId, S.finale?.start, S.resume, S.repeat, S.count, S.voice, S.limit, S.approval]);
     if (key !== formKey) { // Eingaben nur überschreiben, wenn sich die Einstellungen geändert haben
       formKey = key;
       f.name.value = S.name;
@@ -116,6 +120,7 @@ function render() {
       f.target.value = S.target ? local(S.target) : '';
       f.finale.value = S.finale ? `https://www.youtube.com/watch?v=${S.finale.videoId}${S.finale.start ? '&t=' + S.finale.start : ''}` : '';
       f.resume.checked = S.resume; f.repeat.checked = S.repeat; f.count.checked = S.count; f.voice.value = S.voice;
+      f.approval.checked = S.approval; f.limit.value = S.limit;
     }
     const link = location.origin + '/e/' + S.userToken;
     if ($('userlink').value !== link) {
@@ -124,33 +129,114 @@ function render() {
       $('qr').innerHTML = q.createSvgTag({ scalable: true, margin: 0 });
     }
   }
-  const k = JSON.stringify(S.queue);
+  // Gesperrt oder geschlossen: Gäste sehen gleich, warum nichts geht
+  const blocked = !isAdmin && (S.me.banned ? 'Du kannst für dieses Event keine Titel mehr hinzufügen.' : S.locked ? 'Die Playlist ist gerade geschlossen. Abstimmen kannst du weiterhin.' : '');
+  addState(blocked);
+  $('url').placeholder = blocked ? 'Gerade keine Wünsche' : 'Lied oder YouTube-Link';
+  $('closed').textContent = blocked || ''; $('closed').hidden = !blocked;
+  if (blocked) $('found').hidden = true;
+  const k = JSON.stringify([S.queue, S.me, S.pending]);
   if (k !== queueKey) {
     queueKey = k;
+    renderQueue();
     markFound();
-    $('qhead').textContent = S.queue.length === 1 ? 'Als Nächstes: 1 Titel' : S.queue.length ? `Als Nächstes: ${S.queue.length} Titel` : 'Als Nächstes';
-    $('queue').replaceChildren(...S.queue.map(i => row(i)));
-    if (!S.queue.length) {
-      const li = document.createElement('li'); li.className = 'empty';
-      li.textContent = 'Die Playlist ist leer. Such oben nach einem Lied oder füg einen YouTube-Link ein.';
-      $('queue').append(li);
-    }
   }
   tick();
 }
-function row(i, plain) {
+
+/* ---------- Playlist ---------- */
+const rows = new Map(); // id -> Zeile; Zeilen bleiben bestehen, damit Tippen und offene Menüs nicht verloren gehen
+function wishRow() {
+  const el = (tag, cls, txt) => Object.assign(document.createElement(tag), { className: cls || '', textContent: txt || '' });
+  const li = el('li'), img = el('img'), d = el('div'), acts = el('div', 'acts'), menu = el('div', 'menu'), b = {};
+  img.alt = ''; img.loading = 'lazy';
+  b.t = el('p', 't'); b.meta = el('p', 'meta'); d.append(b.t, b.meta);
+  const button = (name, label, box, run) => {
+    const x = el('button', 'quiet ' + name, label); x.type = 'button';
+    x.onclick = () => run(li.item);
+    box.append(b[name] = x);
+  };
+  const call = (action, data) => api(action, data).catch(e => say(e.message, true));
+  const pinned = () => S.queue.filter(i => i.pin);
+  button('vote', '', acts, i => call('vote', { id: i.id, on: !S.me.voted.includes(i.id) }));
+  button('more', '⋯', acts, () => b.more.setAttribute('aria-expanded', String(li.classList.toggle('open'))));
+  b.count = el('span', 'count'); acts.prepend(b.count);
+  button('ok', 'Freigeben', menu, i => call('approve', { id: i.id }));
+  button('no', 'Ablehnen', menu, i => call('reject', { id: i.id }));
+  button('next', 'Als Nächstes', menu, i => call('pin', { id: i.id, first: true }));
+  button('fix', 'Festsetzen', menu, i => call('pin', { id: i.id }));
+  button('up', 'Hoch', menu, i => { const p = pinned(), at = p.findIndex(x => x.id === i.id); if (at > 0) call('pin', { id: i.id, before: p[at - 1].id }); });
+  button('down', 'Runter', menu, i => { const p = pinned(), at = p.findIndex(x => x.id === i.id); if (at >= 0 && at < p.length - 1) call('pin', { id: i.id, before: p[at + 2]?.id }); });
+  button('free', 'Lösen', menu, i => call('unpin', { id: i.id }));
+  button('del', 'Löschen', menu, i => call('remove', { id: i.id }));
+  button('back', 'Zurückziehen', menu, i => call('withdraw', { id: i.id }));
+  button('ban', 'Gast sperren', menu, i => { if (confirm('Diesen Gast sperren? Seine offenen Wünsche und Stimmen werden entfernt.')) call('ban', { id: i.id }); });
+  b.more.setAttribute('aria-expanded', 'false');
+  li.append(img, d, acts, menu);
+  li.img = img; li.parts = b;
+  return li;
+}
+function fill(li, i, waiting) {
+  const b = li.parts, mine = S.me.mine.includes(i.id), pinned = S.queue.filter(x => x.pin), at = pinned.findIndex(x => x.id === i.id);
+  li.item = i;
+  if (li.img.dataset.v !== i.videoId) picture(li.img, i.videoId);
+  b.t.textContent = i.title;
+  b.meta.textContent = [i.again ? 'Wiederholung' : i.by ? 'Von ' + i.by : i.channel, mine && 'dein Wunsch', i.pin && 'festgesetzt'].filter(Boolean).join(' · ');
+  const votable = !waiting && !i.again && !mine && !S.me.banned;
+  b.vote.hidden = !votable;
+  b.count.hidden = votable || waiting || !i.votes;
+  const on = S.me.voted.includes(i.id);
+  b.vote.textContent = '▲ ' + i.votes;
+  b.vote.setAttribute('aria-pressed', String(on));
+  b.vote.setAttribute('aria-label', `${on ? 'Stimme zurücknehmen' : 'Dafür stimmen'}: ${i.title}, ${i.votes} Stimmen`);
+  b.count.textContent = '▲ ' + i.votes;
+  b.ok.hidden = b.no.hidden = !(isAdmin && waiting);
+  b.next.hidden = !isAdmin || waiting || at === 0;
+  b.fix.hidden = !isAdmin || waiting || i.pin;
+  b.up.hidden = !isAdmin || waiting || at < 1;
+  b.down.hidden = !isAdmin || waiting || at < 0 || at === pinned.length - 1;
+  b.free.hidden = !isAdmin || waiting || !i.pin;
+  b.del.hidden = !isAdmin || waiting;
+  b.back.hidden = !mine || i.again;
+  b.ban.hidden = !isAdmin || !i.guest || mine;
+  b.more.hidden = !isAdmin || waiting;
+  b.more.setAttribute('aria-label', 'Aktionen für ' + i.title);
+  // Wartende Wünsche und der eigene Wunsch zeigen ihre Knöpfe direkt
+  li.classList.toggle('show', waiting || (!isAdmin && mine));
+}
+function arrange(list, items, waiting, empty) {
+  const focused = document.activeElement;
+  const want = items.map(i => {
+    let li = rows.get(i.id);
+    if (!li) rows.set(i.id, li = wishRow());
+    fill(li, i, waiting);
+    return li;
+  });
+  if (!want.length && empty) want.push(Object.assign(document.createElement('li'), { className: 'empty', textContent: empty }));
+  want.forEach((li, n) => { if (list.children[n] !== li) list.insertBefore(li, list.children[n] || null); });
+  while (list.children.length > want.length) list.lastChild.remove();
+  if (focused !== document.activeElement && list.contains(focused)) focused.focus({ preventScroll: true });
+}
+function renderQueue() {
+  const waiting = (isAdmin ? S.pending : S.me.pending) || [];
+  $('waiting').hidden = !waiting.length;
+  $('whead').textContent = isAdmin ? `Warten auf Freigabe: ${waiting.length}` : 'Wartet auf Freigabe';
+  arrange($('pending'), waiting, true);
+  $('qhead').textContent = S.queue.length === 1 ? 'Als Nächstes: 1 Titel' : S.queue.length ? `Als Nächstes: ${S.queue.length} Titel` : 'Als Nächstes';
+  arrange($('queue'), S.queue, false, 'Die Playlist ist leer. Such oben nach einem Lied oder füg einen YouTube-Link ein.');
+  const places = S.queue.map((i, n) => S.me.mine.includes(i.id) && !i.again ? n + 1 + '.' : 0).filter(Boolean);
+  $('place').hidden = !places.length;
+  $('place').textContent = places.length === 1 ? `Dein Titel ist der ${places[0]}` : `Deine Titel sind auf Platz ${places.join(' ')}`;
+  const alive = new Set([...waiting, ...S.queue].map(i => i.id));
+  for (const id of rows.keys()) if (!alive.has(id)) rows.delete(id);
+}
+function row(i) { // Zeile für Suchtreffer und Verlauf
   const li = document.createElement('li'), img = document.createElement('img'), d = document.createElement('div'), t = document.createElement('p');
   img.alt = ''; img.loading = 'lazy'; picture(img, i.videoId);
   t.className = 't'; t.textContent = i.title; d.append(t);
   const m = i.again ? 'Wiederholung' : i.by ? 'Von ' + i.by : i.channel;
   if (m) { const p = document.createElement('p'); p.className = 'meta'; p.textContent = m; d.append(p); }
   li.append(img, d);
-  if (isAdmin && !plain) {
-    const b = document.createElement('button');
-    b.className = 'del ic ic-x'; b.title = 'Löschen'; b.setAttribute('aria-label', `${i.title} löschen`);
-    b.onclick = () => { b.disabled = true; api('remove', { id: i.id }).catch(e => { b.disabled = false; say(e.message, true); }); };
-    li.append(b);
-  }
   return li;
 }
 let playsRev = -1;
@@ -166,7 +252,7 @@ async function loadPlays() { // nur laden, wenn der Verlauf offen ist und sich e
   $('plays').replaceChildren(...items.map(i => {
     const day = i.last && new Date(i.last).toDateString() !== new Date().toDateString() ? { weekday: 'short' } : {};
     const when = i.last ? new Date(i.last).toLocaleString('de-AT', { ...day, hour: '2-digit', minute: '2-digit' }) + ' Uhr' : '';
-    return row({ videoId: i.videoId, title: i.title + (i.count > 1 ? ` (${i.count}x)` : ''), channel: when && (i.count > 1 ? 'Zuletzt ' : '') + when }, true);
+    return row({ videoId: i.videoId, title: i.title + (i.count > 1 ? ` (${i.count}x)` : ''), channel: when && (i.count > 1 ? 'Zuletzt ' : '') + when });
   }));
 }
 function local(ms) {
@@ -452,15 +538,15 @@ function say(t, bad) {
 $('by').value = store.get('by') || '';
 $('add').onsubmit = async e => {
   e.preventDefault();
-  const b = $('add').querySelector('button'), val = $('url').value.trim();
-  if (!val) return;
+  const val = $('url').value.trim();
+  if (!val || busy) return;
   store.set('by', $('by').value);
   $('ytlink').hidden = true;
-  b.disabled = true;
+  busy = true; addState();
   try {
     if (isLink(val)) {
       const r = await api('add', { url: val, by: $('by').value });
-      $('url').value = ''; label(); say(`„${r.title}“ hinzugefügt.`);
+      $('url').value = ''; label(); say(added(r));
     } else {
       say('Suche läuft …');
       const r = await api('search', { q: val });
@@ -474,21 +560,28 @@ $('add').onsubmit = async e => {
     say(x.message, true);
     if (x.fallback) { $('ytlink').href = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(val); $('ytlink').hidden = false; $('found').hidden = true; }
   }
-  b.disabled = false;
+  busy = false; addState();
 };
+let busy = false, closed = false; // läuft eine Anfrage, und darf man gerade wünschen?
+function addState(blocked = closed) {
+  closed = !!blocked;
+  $('url').disabled = closed;
+  $('add').querySelector('button').disabled = closed || busy;
+}
+const added = r => r.pending ? `„${r.title}“ wartet auf Freigabe.` : `„${r.title}“ hinzugefügt.`;
 const isLink = v => /^(https?:\/\/|www\.)\S+$|^\S*(youtube\.com|youtu\.be)\/\S+$/i.test(v.trim());
 const label = () => { $('add').querySelector('button').textContent = isLink($('url').value) ? 'Hinzufügen' : 'Suchen'; };
 $('url').oninput = label;
 $('closefound').onclick = () => { $('found').hidden = true; $('url').value = ''; label(); };
 const clock = s => s >= 3600 ? `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` : `${Math.floor(s / 60)}:${pad(s % 60)}`;
 function result(i) {
-  const li = row({ ...i, channel: [i.length ? clock(i.length) : '', i.channel].filter(Boolean).join(', ') }, true);
+  const li = row({ ...i, channel: [i.length ? clock(i.length) : '', i.channel].filter(Boolean).join(', ') });
   const b = document.createElement('button');
   b.type = 'button'; b.dataset.v = i.videoId; b.dataset.title = i.title;
   b.onclick = async () => {
     b.disabled = true; b.textContent = 'Moment …';
     store.set('by', $('by').value);
-    try { await api('add', { url: 'https://youtu.be/' + i.videoId, by: $('by').value }); say(`„${i.title}“ hinzugefügt.`); }
+    try { say(added(await api('add', { url: 'https://youtu.be/' + i.videoId, by: $('by').value }))); }
     catch (x) { say(x.message, true); b.textContent = ''; }
     markFound();
   };
@@ -497,10 +590,11 @@ function result(i) {
 }
 function markFound() { // Treffer kennzeichnen, die schon in der Playlist stehen
   for (const b of $('results').querySelectorAll('button')) {
-    const inList = S.queue.some(q => q.videoId === b.dataset.v && !q.again) || (S.current && S.current.item.videoId === b.dataset.v);
-    b.disabled = !!inList;
-    b.className = 'ic ' + (inList ? 'ic-ok' : 'ic-plus');
-    b.textContent = inList ? 'In der Playlist' : 'Hinzufügen';
+    const inList = S.queue.some(q => q.videoId === b.dataset.v && (!q.again || q.pin)) || (S.current && S.current.item.videoId === b.dataset.v);
+    const waits = ((isAdmin ? S.pending : S.me.pending) || []).some(q => q.videoId === b.dataset.v);
+    b.disabled = !!inList || (waits && !isAdmin);
+    b.className = 'ic ' + (b.disabled ? 'ic-ok' : 'ic-plus');
+    b.textContent = inList ? 'In der Playlist' : waits && !isAdmin ? 'Wartet auf Freigabe' : 'Hinzufügen';
     b.setAttribute('aria-label', `${b.dataset.title}: ${b.textContent}`);
   }
 }
@@ -540,6 +634,11 @@ if (isAdmin) {
     const on = e.target.checked;
     try { await api('settings', { silvester: on }); } catch (x) { e.target.checked = !on; say(x.message, true); }
   };
+  $('locked').onchange = async e => {
+    const on = e.target.checked;
+    try { await api('settings', { locked: on }); } catch (x) { e.target.checked = !on; say(x.message, true); }
+  };
+  act('unban', () => api('unbanAll'));
   const f = $('setform'), err = f.querySelector('.error');
   const savebtn = f.querySelector('button.primary');
   async function saveSettings(target) {
@@ -551,7 +650,7 @@ if (isAdmin) {
       const t = timed ? target ?? new Date(el.target.value).getTime() : null;
       // Unveränderte Zeit nicht neu setzen (das Feld kennt keine Millisekunden)
       const same = timed && S.target && target === undefined && el.target.value === local(S.target);
-      const data = { name: el.name.value, repeat: el.repeat.checked };
+      const data = { name: el.name.value, repeat: el.repeat.checked, limit: Number(el.limit.value), approval: el.approval.checked };
       // Ausgeblendete Countdown-Felder bleiben, wie sie sind
       if (timed) Object.assign(data, { finale: el.finale.value, resume: el.resume.checked, count: el.count.checked, voice: el.voice.value });
       if (!same) data.target = t;

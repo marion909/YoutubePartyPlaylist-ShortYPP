@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Fail, rnd, text } = require('./lib/util');
+const wishes = require('./lib/queue');
 
 // Einstellungen aus der Datei .env (echte Umgebungsvariablen haben Vorrang)
 try {
@@ -28,6 +29,8 @@ const REGION = process.env.REGION || 'AT';
 const MAX_QUEUE = 300;
 const HOLD_MS = 10500; // so lange vor null wird angehalten und der Countdown-Song vorbereitet
 const LATE_MS = 5 * 60e3;
+const MAX_PENDING = 50;
+const PUSH_GAP = 200; // ms; viele Stimmen werden gebündelt verschickt
 const PUBLIC = path.join(__dirname, 'public');
 
 /* ---------- Speicher ---------- */
@@ -49,10 +52,12 @@ function register(ev) {
     ev.plays = [];
     for (const i of ev.history) logPlay(ev, i, null);
   }
+  ev.pending ||= [];
+  ev.banned ||= [];
   events.set(ev.id, ev);
   tokens.set(ev.adminToken, { ev, admin: true });
   tokens.set(ev.userToken, { ev, admin: false });
-  live.set(ev.id, { clients: new Set(), hostId: null, hostSeen: 0, online: false });
+  live.set(ev.id, { clients: new Set(), hostId: null, hostSeen: 0, online: false, sent: 0, timer: null });
 }
 for (const ev of store.loadEvents().sort((a, b) => a.created - b.created)) register(ev);
 for (const sig of ['SIGINT', 'SIGTERM']) {
@@ -61,6 +66,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 const ownedBy = userId => [...events.values()].filter(ev => ev.owner === userId);
 function dropEvent(ev) {
   const l = live.get(ev.id);
+  clearTimeout(l.timer);
   for (const c of l.clients) { c.res.write('event: gone\ndata: {}\n\n'); c.res.end(); }
   tokens.delete(ev.adminToken); tokens.delete(ev.userToken);
   live.delete(ev.id); events.delete(ev.id);
@@ -201,7 +207,7 @@ function next(ev) {
 function finish(ev, keep) { // aktueller Titel ist zu Ende (keep) oder wurde übersprungen
   const cur = ev.current;
   if (cur && cur.kind === 'song' && keep) {
-    ev.history.push(cur.item);
+    ev.history.push(wishes.strip(cur.item));
     if (ev.history.length > MAX_QUEUE) ev.history.shift();
   }
   next(ev);
@@ -215,7 +221,7 @@ function interrupt(ev) {
 }
 function dropInterrupted(ev) { // ohne Fortsetzung zählt der unterbrochene Titel als gespielt
   if (ev.resume || !ev.interrupted) return;
-  ev.history.push(ev.interrupted.item);
+  ev.history.push(wishes.strip(ev.interrupted.item));
   ev.interrupted = null;
 }
 function hold(ev) { interrupt(ev); ev.current.hold = true; }
@@ -246,22 +252,53 @@ function countdown(ev, now) { // liefert true, wenn sich etwas geändert hat
 }
 
 /* ---------- Live-Verbindung (Server-Sent Events) ---------- */
-function view(ev, admin) {
+// Nach außen gehen nur diese Felder; Gast-Kennungen verlassen den Server nie
+const pub = (i, admin) => i && ({
+  id: i.id, videoId: i.videoId, start: i.start, title: i.title, channel: i.channel, by: i.by,
+  again: i.again, pin: i.pin, votes: i.votes?.length || 0, ...(admin && { guest: !!i.guest }),
+});
+const wrap = (o, admin) => o && { ...o, item: pub(o.item, admin) };
+function view(ev, admin) { // für alle einer Rolle gleich
   const l = live.get(ev.id);
   const s = {
     now: Date.now(), role: admin ? 'admin' : 'user', name: ev.name, target: ev.target, fired: ev.fired,
-    finale: ev.finale, resume: ev.resume, repeat: ev.repeat, count: ev.count !== false, voice: ev.voice || 'gruppe', silvester: !!ev.silvester, current: ev.current, queue: ev.queue,
-    interrupted: ev.interrupted, online: l.online, search: !!YT_KEY, userToken: ev.userToken,
+    finale: ev.finale, resume: ev.resume, repeat: ev.repeat, count: ev.count !== false, voice: ev.voice || 'gruppe', silvester: !!ev.silvester,
+    current: wrap(ev.current, admin), queue: ev.queue.map(i => pub(i, admin)), interrupted: wrap(ev.interrupted, admin),
+    locked: !!ev.locked, online: l.online, search: !!YT_KEY, userToken: ev.userToken,
   };
-  if (admin) { s.hostId = l.hostId; s.playsRev = ev.playsRev || 0; s.owned = !!ev.owner; } // wem es gehört, erfährt niemand
+  if (admin) { // wem das Event gehört, erfährt niemand
+    Object.assign(s, { hostId: l.hostId, playsRev: ev.playsRev || 0, owned: !!ev.owner, limit: ev.limit || 0, approval: !!ev.approval,
+      pending: ev.pending.map(i => pub(i, true)), bans: ev.banned.length });
+  }
   return s;
 }
-function push(ev) {
-  for (const c of live.get(ev.id).clients) c.res.write(`data: ${JSON.stringify(view(ev, c.admin))}\n\n`);
+function personal(ev, who, admin) { // was nur diesen Gast betrifft
+  const own = i => !!who && i.guest === who;
+  return {
+    mine: [...ev.queue, ...ev.pending].filter(own).map(i => i.id),
+    voted: who ? ev.queue.filter(i => i.votes?.includes(who)).map(i => i.id) : [],
+    banned: !admin && ev.banned.includes(who),
+    ...(!admin && { pending: ev.pending.filter(own).map(i => pub(i)) }),
+  };
+}
+const message = (shared, ev, c) => `data: ${shared.slice(0, -1)},"me":${JSON.stringify(personal(ev, c.who, c.admin))}}\n\n`;
+function send(ev) {
+  const l = live.get(ev.id);
+  if (!l) return;
+  clearTimeout(l.timer); l.timer = null; l.sent = Date.now();
+  const shared = {};
+  for (const c of l.clients) c.res.write(message(shared[c.admin] ||= JSON.stringify(view(ev, c.admin)), ev, c));
+}
+// soft: darf kurz warten (Wünsche, Stimmen). Ablauf und Countdown gehen sofort raus.
+function push(ev, soft) {
+  const l = live.get(ev.id);
+  const wait = soft && l ? l.sent + PUSH_GAP - Date.now() : 0;
+  if (wait <= 0) return send(ev);
+  l.timer ||= setTimeout(send, wait, ev);
 }
 // Während eine Anfrage wartet, kann das Event gelöscht werden. Dann darf nichts mehr gespeichert werden.
 function alive(ev) { if (events.get(ev.id) !== ev) throw new Fail(404, 'Dieses Event gibt es nicht mehr.'); }
-function changed(ev) { alive(ev); store.saveEvent(ev); push(ev); }
+function changed(ev, soft) { alive(ev); store.saveEvent(ev); push(ev, soft); }
 
 setInterval(() => {
   const now = Date.now();
@@ -319,9 +356,32 @@ async function createEvent(b, ip, sid) {
 const lastAdd = new Map(); // Gerät -> Zeit
 setInterval(() => { for (const [k, t] of lastAdd) if (Date.now() - t > 60e3) lastAdd.delete(k); }, 60e3).unref();
 
+// Was Gäste dürfen; Admins sind von Sperre, Limit und Freigabe ausgenommen
+function mayWish(ev, ctx) {
+  if (ctx.admin) return;
+  if (ev.banned.includes(ctx.who)) throw new Fail(403, 'Du kannst für dieses Event keine Titel mehr hinzufügen.');
+  if (ev.locked) throw new Fail(403, 'Die Playlist ist gerade geschlossen.');
+}
+const noCookie = () => new Fail(400, 'Dafür braucht dein Browser Cookies. Erlaub sie für diese Seite und lade sie neu.');
+function checkWish(ev, ctx) {
+  mayWish(ev, ctx);
+  if (!ctx.admin) {
+    if ((ev.limit || ev.approval) && !ctx.who) throw noCookie();
+    if (ev.limit && wishes.openWishes(ev, ctx.who) >= ev.limit) throw new Fail(409, ev.limit === 1 ? 'Mehr als ein offener Wunsch geht nicht. Warte, bis er gespielt wurde.' : `Mehr als ${ev.limit} offene Wünsche gehen nicht. Warte, bis einer gespielt wurde.`);
+    if (ev.approval && ev.pending.length >= MAX_PENDING) throw new Fail(409, 'Es warten schon sehr viele Wünsche auf Freigabe. Versuch es später.');
+  }
+  if (ev.queue.length >= MAX_QUEUE) throw new Fail(400, `Die Playlist ist voll (${MAX_QUEUE} Titel).`);
+}
+function enqueue(ev, item) {
+  wishes.enqueue(ev, item);
+  if (!ev.current) next(ev);
+}
+const findWish = (ev, id) => ev.queue.find(i => i.id === id) || ev.pending.find(i => i.id === id);
+
 const userActions = {
   async search(ev, b, ctx) {
     const q = text(b.q, 100).replace(/\s+/g, ' ').toLowerCase();
+    mayWish(ev, ctx);
     if (q.length < 2) throw new Fail(400, 'Gib einen Titel oder Interpreten ein.');
     if (!YT_KEY) throw new Fail(503, 'Die Suche ist nicht eingerichtet. Such direkt auf YouTube und füg den Link hier ein.', { fallback: true });
     const now = Date.now();
@@ -344,18 +404,37 @@ const userActions = {
   async add(ev, b, ctx) {
     const key = ev.id + text(b.device, 40) + ctx.ip;
     if (Date.now() - (lastAdd.get(key) || 0) < 1500) throw new Fail(429, 'Kurz warten, dann den nächsten Titel hinzufügen.');
+    checkWish(ev, ctx);
     lastAdd.set(key, Date.now());
     const v = await lookup(b.url);
-    if (ev.queue.length >= MAX_QUEUE) throw new Fail(400, `Die Playlist ist voll (${MAX_QUEUE} Titel).`);
-    if (ev.queue.some(i => i.videoId === v.videoId && !i.again)) throw new Fail(409, 'Dieser Titel steht schon in der Playlist.');
-    const item = { id: rnd(6), ...v, by: text(b.by, 30) };
-    // Neue Wünsche kommen vor Wiederholungen dran
-    ev.queue = ev.queue.filter(i => i.videoId !== v.videoId);
-    const at = ev.queue.findIndex(i => i.again);
-    ev.queue.splice(at < 0 ? ev.queue.length : at, 0, item);
-    if (!ev.current) next(ev);
-    changed(ev);
-    return { title: item.title };
+    alive(ev);
+    checkWish(ev, ctx); // inzwischen kann sich alles geändert haben
+    // Eine festgesetzte Wiederholung zählt als „steht schon drin“, sonst könnte ein Wunsch sie verdrängen
+    if (ev.queue.some(i => i.videoId === v.videoId && (!i.again || i.pin))) throw new Fail(409, 'Dieser Titel steht schon in der Playlist.');
+    const waiting = !!ev.approval && !ctx.admin;
+    if (waiting && ev.pending.some(i => i.videoId === v.videoId)) throw new Fail(409, 'Dieser Titel wartet schon auf Freigabe.');
+    const item = { id: rnd(6), ...v, by: text(b.by, 30), guest: ctx.who || undefined, votes: [], added: Date.now() };
+    if (waiting) ev.pending.push(item);
+    else enqueue(ev, item);
+    changed(ev, true);
+    return { title: item.title, pending: waiting };
+  },
+  vote(ev, b, ctx) {
+    if (!ctx.who) throw noCookie();
+    if (!ctx.admin && ev.banned.includes(ctx.who)) throw new Fail(403, 'Du kannst bei diesem Event nicht abstimmen.');
+    const item = ev.queue.find(i => i.id === b.id);
+    if (!item) throw new Fail(404, 'Dieser Titel steht nicht mehr in der Playlist.');
+    if (item.again || item.guest === ctx.who) throw new Fail(400, 'Für diesen Titel kannst du nicht stimmen.');
+    wishes.vote(item, ctx.who, b.on === true); // gesetzt statt umgeschaltet: doppelt tippen zählt einmal
+    wishes.sortQueue(ev);
+    changed(ev, true);
+  },
+  withdraw(ev, b, ctx) {
+    const item = findWish(ev, b.id);
+    if (!ctx.who || !item || item.guest !== ctx.who) throw new Fail(403, 'Das ist nicht dein Wunsch oder er läuft schon.');
+    ev.queue = ev.queue.filter(i => i !== item);
+    ev.pending = ev.pending.filter(i => i !== item);
+    changed(ev, true);
   },
 };
 function fromHost(ev, b) {
@@ -373,7 +452,32 @@ const adminActions = {
   },
   remove(ev, b) {
     ev.queue = ev.queue.filter(i => i.id !== b.id);
-    changed(ev);
+    changed(ev, true);
+  },
+  pin(ev, b) { if (wishes.pin(ev, b.id, b.before, b.first === true)) changed(ev, true); },
+  unpin(ev, b) { if (wishes.unpin(ev, b.id)) changed(ev, true); },
+  approve(ev, b) {
+    const item = ev.pending.find(i => i.id === b.id);
+    if (!item) return;
+    if (ev.queue.length >= MAX_QUEUE) throw new Fail(400, `Die Playlist ist voll (${MAX_QUEUE} Titel).`);
+    if (ev.queue.some(i => i.videoId === item.videoId && (!i.again || i.pin))) ev.pending = ev.pending.filter(i => i !== item);
+    else enqueue(ev, item);
+    changed(ev, true);
+  },
+  reject(ev, b) {
+    ev.pending = ev.pending.filter(i => i.id !== b.id);
+    changed(ev, true);
+  },
+  ban(ev, b, ctx) { // der Server kennt den Gast zum Titel, der Admin nicht
+    const item = findWish(ev, b.id) || (ev.current?.item.id === b.id ? ev.current.item : null);
+    if (!item?.guest || item.guest === ctx.who) throw new Fail(400, 'Zu diesem Titel gibt es keinen Gast, den du sperren kannst.');
+    if (ev.banned.length >= 200) throw new Fail(400, 'Es sind schon sehr viele Gäste gesperrt. Schließ besser die Playlist.');
+    wishes.ban(ev, item.guest);
+    changed(ev, true);
+  },
+  unbanAll(ev) {
+    ev.banned = [];
+    changed(ev, true);
   },
   pause(ev, b) {
     const cur = ev.current;
@@ -404,6 +508,9 @@ const adminActions = {
     if ('silvester' in b) upd.silvester = !!b.silvester;
     if (['gruppe', 'mann', 'aufgedreht', 'geraet'].includes(b.voice)) upd.voice = b.voice;
     if ('count' in b) upd.count = !!b.count;
+    if ('locked' in b) upd.locked = !!b.locked;
+    if ('approval' in b) upd.approval = !!b.approval;
+    if ('limit' in b) upd.limit = Math.min(20, Math.max(0, Math.trunc(Number(b.limit)) || 0));
     Object.assign(ev, upd);
     if ('finale' in upd) delete ev.failedTarget;
     if ('target' in upd || 'finale' in upd) cancelHold(ev); // die Schleife hält bei Bedarf neu an
@@ -483,6 +590,17 @@ async function body(req) {
   return b;
 }
 
+/* ---------- Gäste ---------- */
+// Zufälliges Cookie je Browser. Gespeichert wird nur ein Hash je Event.
+const guestCookie = req => (req.headers.cookie || '').match(/(?:^|;\s*)gid=([\w-]+)/)?.[1];
+function giveGuestCookie(req, res) { // nur beim Aufruf von Seiten und Stream, nie bei POST
+  let gid = guestCookie(req);
+  if (!gid) gid = rnd(16);
+  res.setHeader('Set-Cookie', `gid=${gid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}${BASE_URL.startsWith('https:') ? '; Secure' : ''}`);
+  return gid;
+}
+const guestId = (ev, gid) => gid ? crypto.createHash('sha256').update(ev.id + ':' + gid).digest('base64url').slice(0, 22) : '';
+
 /* ---------- Konto-API ---------- */
 const sessionId = req => (req.headers.cookie || '').match(/(?:^|;\s*)sid=([\w-]+)/)?.[1];
 function setSession(res, sid) {
@@ -522,11 +640,12 @@ const server = http.createServer(async (req, res) => {
       if (m) {
         const t = tokens.get(m[1]);
         if (!t) return json(res, 404, { error: 'Dieses Event gibt es nicht mehr.' });
+        const who = guestId(t.ev, giveGuestCookie(req, res));
         res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
-        const c = { res, admin: t.admin };
+        const c = { res, admin: t.admin, who };
         const l = live.get(t.ev.id);
         l.clients.add(c);
-        res.write(`retry: 2000\ndata: ${JSON.stringify(view(t.ev, t.admin))}\n\n`);
+        res.write('retry: 2000\n' + message(JSON.stringify(view(t.ev, t.admin)), t.ev, c));
         res.on('close', () => l.clients.delete(c));
         return;
       }
@@ -535,6 +654,7 @@ const server = http.createServer(async (req, res) => {
         const t = tokens.get(m[2]);
         const ok = t && t.admin === (m[1] === 'admin');
         if (!ok) return sendFile(res, '/fehlt.html', 404);
+        giveGuestCookie(req, res);
         // Aussehen gleich mitschicken, damit beim Laden nichts umspringt
         const html = files.get('/event.html').toString();
         return sendFile(res, '/event.html', 200, t.ev.silvester ? html.replace('<body class="event">', '<body class="event silvester">') : html);
@@ -560,7 +680,7 @@ const server = http.createServer(async (req, res) => {
       if (!fn) throw new Fail(403, 'Das darf nur der Admin.');
       const b = await body(req);
       alive(t.ev);
-      return json(res, 200, (await fn(t.ev, b, { ip, user: accounts.get(sid) })) || { ok: true });
+      return json(res, 200, (await fn(t.ev, b, { ip, user: accounts.get(sid), admin: t.admin, who: guestId(t.ev, guestCookie(req)) })) || { ok: true });
     }
     throw new Fail(405, 'Nicht erlaubt.');
   } catch (e) {

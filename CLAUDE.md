@@ -36,6 +36,7 @@ Ursprüngliche Anforderungen:
 | `lib/mail.js` | SMTP über `nodemailer`, mit `MAIL_DEV=1` nur Log |
 | `lib/util.js` | `Fail`, `rnd`, `text`, `limiter` |
 | `lib/refresh.js` | Titel auffrischen (30-Tage-Regel) |
+| `lib/queue.js` | Reihenfolge, Stimmen, Festsetzen, Sperren (reine Funktionen) |
 | `docs/` | Vorlagen für Datenschutz und Nutzungsbedingungen |
 | `public/anmelden.*` | Anmelden, Registrieren, Bestätigen, neues Passwort |
 | `public/konto.*` | „Meine Events“, Passwort ändern, Konto löschen |
@@ -63,7 +64,7 @@ Ursprüngliche Anforderungen:
 | `POST /api/events` | Event anlegen (nur angemeldet) |
 | `POST /api/<token>/<aktion>` | Aktion ausführen |
 
-Aktionen für alle: `add`, `search`. Nur Admin: `skip`, `remove`, `pause`, `settings`, `plays` (Verlauf), `claim` (herrenloses Event dem angemeldeten Konto zuordnen), `delete` sowie vom Abspielgerät `host`, `progress`, `ended`. Neue Aktionen kommen in `userActions` oder `adminActions`; die Rechteprüfung ergibt sich daraus.
+Aktionen für alle: `add`, `search`, `vote`, `withdraw`. Nur Admin: `skip`, `remove`, `pause`, `settings`, `plays` (Verlauf), `pin`, `unpin`, `approve`, `reject`, `ban`, `unbanAll`, `claim` (herrenloses Event dem angemeldeten Konto zuordnen), `delete` sowie vom Abspielgerät `host`, `progress`, `ended`. Neue Aktionen kommen in `userActions` oder `adminActions`; die Rechteprüfung ergibt sich daraus.
 
 `settings` nimmt auch einzelne Felder an. Neue Einstellungen brauchen: Übernahme in `settings`, Ausgabe in `view()` mit Standardwert für alte Events, Feld in `event.html`, `formKey` und `saveSettings` in `event.js`.
 
@@ -71,12 +72,23 @@ Fehler mit `throw new Fail(status, 'Text')` melden. `{ fallback: true }` blendet
 
 ### Event-Objekt
 
-`id, owner` (Konto-ID, fehlt bei alten Events), `adminToken, userToken, created, name, target` (Zeitstempel in ms oder `null` ohne Countdown), `fired` (Countdown ausgelöst), `failedTarget`, `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
+`id, owner` (Konto-ID, fehlt bei alten Events), `adminToken, userToken, created, name, target` (Zeitstempel in ms oder `null` ohne Countdown), `fired` (Countdown ausgelöst), `failedTarget`, `locked`, `limit`, `approval`, `pending`, `banned`, `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
 
 - `current`: `{ playId, kind: 'song'|'finale', item, pos, at, playing, paused, logged }`. `playId` ist bei jedem Start neu und schützt vor doppelten oder verspäteten Meldungen.
 - `history`: gespielte Titel **für die Wiederholung**; wird geleert, sobald sie zurück in die Playlist wandern.
 - `plays`: **sichtbarer Verlauf**, ein Eintrag je Video mit `count` und `last`, höchstens 500. Nicht mit `history` verwechseln.
 - Ältere Events haben manche Felder nicht. Immer Standardwerte vorsehen.
+
+## Gäste, Reihenfolge, Moderation
+
+- Gast = Cookie `gid`. Gespeichert wird `sha256(ev.id + gid)` als `item.guest`, in `item.votes` und `ev.banned`. Das Cookie wird nur bei Seite und Stream vergeben, nie bei POST.
+- `device` (je Tab neu) dient nur der Wiedergabe, nie für Rechte oder Zählungen.
+- Jede Besitzprüfung verlangt eine nicht leere Kennung, sonst passen alte Titel ohne `guest` zu jedem ohne Cookie.
+- Reihenfolge nur über `sortQueue`: festgesetzt → Stimmen → `added` → Wiederholungen.
+- `view()` gibt Titel nur durch `pub()` aus (Positivliste). Was nur einen Gast betrifft, steht in `personal()` (`me`). Neue Titelfelder dort bewusst eintragen.
+- `history.push` immer mit `wishes.strip()`, sonst wandern Stimmen in die Wiederholung.
+- `changed(ev, true)` bündelt Nachrichten (200 ms); alles rund um den Countdown sofort senden.
+- Die Playlist-Zeilen im Browser werden je ID wiederverwendet, damit Tippen und offene Menüs erhalten bleiben.
 
 ## Ablauf
 
