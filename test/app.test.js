@@ -64,7 +64,7 @@ async function mailCode(kind, to) {
 }
 async function account(email) {
   const b = browser();
-  assert.equal((await b('/api/account/register', { email, password: PW })).status, 200);
+  assert.equal((await b('/api/account/register', { email, password: PW, terms: true })).status, 200);
   const token = await mailCode('bestaetigen', email);
   assert.equal((await b('/api/account/verify', { token, password: PW })).status, 200);
   return b;
@@ -113,7 +113,7 @@ test('Anlegen geht nur angemeldet', async () => {
 
 test('Registrieren, Bestätigen, Anmelden, Abmelden', async () => {
   const b = browser();
-  await b('/api/account/register', { email: 'Anna@Example.org', password: PW });
+  await b('/api/account/register', { email: 'Anna@Example.org', password: PW, terms: true });
   const token = await mailCode('bestaetigen', 'anna@example.org');
   assert.equal((await b('/api/account/login', { email: 'anna@example.org', password: PW })).status, 403, 'vor der Bestätigung');
   assert.equal((await b('/api/account/verify', { token, password: 'falsches-passwort' })).status, 403);
@@ -132,8 +132,9 @@ test('Registrieren, Bestätigen, Anmelden, Abmelden', async () => {
 test('Antworten verraten keine registrierten Adressen', async () => {
   await account('bea@example.org');
   const b = browser();
-  const a = await b('/api/account/register', { email: 'bea@example.org', password: PW });
-  const n = await b('/api/account/register', { email: 'neu@example.org', password: PW });
+  const a = await b('/api/account/register', { email: 'bea@example.org', password: PW, terms: true });
+  const n = await b('/api/account/register', { email: 'neu@example.org', password: PW, terms: true });
+  assert.equal((await b('/api/account/register', { email: 'ohne@example.org', password: PW })).status, 400, 'ohne Zustimmung');
   assert.deepEqual(a, n);
   assert.deepEqual(await b('/api/account/forgot', { email: 'bea@example.org' }), await b('/api/account/forgot', { email: 'niemand@example.org' }));
 });
@@ -258,4 +259,18 @@ test('Tageslimit für neue Suchen je Konto', async () => {
   assert.equal(third.status, 429);
   assert.equal(third.body.fallback, true);
   assert.equal((await search('erstes')).status, 200, 'aus dem Zwischenspeicher');
+});
+
+test('Konten von früher stimmen beim nächsten Anlegen zu', async () => {
+  const b = await account('mia@example.org');
+  await stopServer();
+  const file = path.join(dir, 'users.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete data.users.find(u => u.email === 'mia@example.org').accepted;
+  fs.writeFileSync(file, JSON.stringify(data));
+  await startServer();
+  assert.equal((await b('/api/account/me')).body.user.accepted, false);
+  assert.equal((await b('/api/events', { name: 'Ohne' })).status, 400);
+  assert.equal((await b('/api/events', { name: 'Mit', terms: true })).status, 200);
+  assert.equal((await b('/api/account/me')).body.user.accepted, true);
 });

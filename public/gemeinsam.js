@@ -1,5 +1,5 @@
 'use strict';
-// Für Startseite und Konto-Seiten: Anfragen an den Server und der Fuß mit Impressum und Datenschutz
+// Für alle Seiten: Anfragen an den Server und der Fuß mit den Rechtstexten
 async function call(path, data) {
   let r;
   try {
@@ -11,12 +11,17 @@ async function call(path, data) {
 }
 const config = call('/api/config').catch(() => ({ registration: true }));
 config.then(c => {
+  for (const a of document.querySelectorAll('a.terms')) if (c.terms) a.href = c.terms;
   const foot = document.getElementById('foot');
   if (!foot) return;
-  for (const [url, label] of [[c.imprint, 'Impressum'], [c.privacy, 'Datenschutz']]) {
+  const links = [[c.imprint, 'Impressum'], [c.privacy, 'Datenschutz'], [c.terms, 'Nutzungsbedingungen'],
+    // Diese beiden verlangt YouTube immer
+    ['https://www.youtube.com/t/terms', 'YouTube-Nutzungsbedingungen'], ['http://www.google.com/policies/privacy', 'Google-Datenschutz']];
+  for (const [url, label] of links) {
     if (!url) continue;
     const a = document.createElement('a');
-    a.href = url; a.textContent = label; a.rel = 'noopener';
+    // Neuer Tab, damit auf der Event-Seite die Musik weiterläuft
+    a.href = url; a.textContent = label; a.target = '_blank'; a.rel = 'noopener';
     foot.append(a);
   }
 });

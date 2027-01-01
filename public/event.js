@@ -11,7 +11,7 @@ const store = {
 const device = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => pad(b.toString(16))).join('');
 
 // iPad/iPhone: Safari erlaubt Ton nur in einem angetippten Player und keine Lautstärke per Skript.
-// Deshalb dort nur ein Player, und die Musik pausiert beim Mitzählen, statt leiser zu werden.
+// Deshalb pausiert dort die Musik beim Mitzählen, statt leiser zu werden.
 const SINGLE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 let S = null;        // Zustand vom Server
@@ -19,6 +19,9 @@ let offset = 0;      // Serverzeit minus Gerätezeit
 let best = -Infinity;
 let active = false;  // spielt dieses Gerät Musik?
 const now = () => Date.now() + offset;
+// Vor der Zustimmung wird nichts von YouTube geladen
+let ytOk = store.get('youtube') === 'ok';
+document.body.classList.toggle('noyt', !ytOk);
 
 async function api(action, data = {}) {
   let r;
@@ -55,6 +58,20 @@ function connect() {
 const look = Look.hero($('clock'));
 const celebrate = Look.overlay($('burst'));
 const thumb = v => `https://i.ytimg.com/vi/${v}/mqdefault.jpg`;
+function picture(img, videoId) {
+  img.dataset.v = videoId;
+  if (ytOk) img.src = thumb(videoId);
+}
+function allow() {
+  if (ytOk) return;
+  ytOk = true; store.set('youtube', 'ok');
+  document.body.classList.remove('noyt');
+  for (const img of document.querySelectorAll('img[data-v]')) img.src = thumb(img.dataset.v);
+  $('consent').hidden = true; $('revoke').hidden = false;
+}
+$('allow').onclick = allow;
+$('revoke').hidden = !ytOk;
+$('revoke').onclick = () => { try { localStorage.removeItem('youtube'); } catch {} location.reload(); };
 let queueKey = '', formKey = '';
 function render() {
   document.title = S.name;
@@ -62,11 +79,12 @@ function render() {
   look.playing(!!(S.current && S.current.playing && !S.current.paused));
   $('name').textContent = S.name;
   const c = S.current;
-  $('cover').hidden = !c || active;
-  if (c && $('cover').dataset.v !== c.item.videoId) { $('cover').src = thumb(c.item.videoId); $('cover').dataset.v = c.item.videoId; }
-  $('nowState').textContent = !c ? '' : c.paused ? 'Pausiert' : c.kind === 'finale' ? 'Der Countdown-Song' : S.online ? 'Läuft gerade' : 'Startet, sobald ein Gerät abspielt';
-  $('nowTitle').textContent = c ? c.item.title : 'Noch keine Musik';
-  $('nowMeta').textContent = c ? (c.item.by ? 'Von ' + c.item.by : c.item.channel || '') : 'Füg den ersten Titel hinzu.';
+  $('consent').hidden = ytOk;
+  $('cover').hidden = !c || active || !!c.hold;
+  if (c && !c.hold && $('cover').dataset.v !== c.item.videoId) picture($('cover'), c.item.videoId);
+  $('nowState').textContent = !c ? '' : c.hold ? 'Gleich geht’s los' : c.paused ? 'Pausiert' : c.kind === 'finale' ? 'Der Countdown-Song' : S.online ? 'Läuft gerade' : 'Startet, sobald ein Gerät abspielt';
+  $('nowTitle').textContent = !c ? 'Noch keine Musik' : c.hold ? 'Der Countdown-Song' : c.item.title;
+  $('nowMeta').textContent = !c ? 'Füg den ersten Titel hinzu.' : c.hold ? '' : c.item.by ? 'Von ' + c.item.by : c.item.channel || '';
 
   $('listen').textContent = active ? (isAdmin ? 'Hier beenden' : 'Nicht mehr mithören') : isAdmin ? 'Hier abspielen' : 'Hier mithören';
   $('listen').className = 'ic ' + (active ? 'ic-stop quiet' : isAdmin ? 'ic-play' : 'ic-ear quiet');
@@ -81,14 +99,15 @@ function render() {
 
   if (isAdmin) {
     $('admin').hidden = false;
-    $('skip').hidden = $('pause').hidden = !c;
+    $('skip').hidden = $('pause').hidden = !c || !!c.hold;
     if (c) { $('pause').textContent = c.paused ? 'Weiter' : 'Pause'; $('pause').className = 'quiet ic ' + (c.paused ? 'ic-play' : 'ic-pause'); }
     $('silvester').checked = S.silvester;
     loadPlays();
     $('full').hidden = false;
     const f = $('setform').elements;
     $('claim').hidden = !(loggedIn && S.owned === false);
-    const key = JSON.stringify([S.name, S.target, S.finale, S.resume, S.repeat, S.count, S.voice]);
+    $('finaletitle').textContent = S.finale ? S.finale.title : 'Noch kein Song festgelegt.';
+    const key = JSON.stringify([S.name, S.target, S.finale?.videoId, S.finale?.start, S.resume, S.repeat, S.count, S.voice]);
     if (key !== formKey) { // Eingaben nur überschreiben, wenn sich die Einstellungen geändert haben
       formKey = key;
       f.name.value = S.name;
@@ -96,7 +115,6 @@ function render() {
       $('timerfields').hidden = !S.target;
       f.target.value = S.target ? local(S.target) : '';
       f.finale.value = S.finale ? `https://www.youtube.com/watch?v=${S.finale.videoId}${S.finale.start ? '&t=' + S.finale.start : ''}` : '';
-      $('finaletitle').textContent = S.finale ? S.finale.title : 'Noch kein Song festgelegt.';
       f.resume.checked = S.resume; f.repeat.checked = S.repeat; f.count.checked = S.count; f.voice.value = S.voice;
     }
     const link = location.origin + '/e/' + S.userToken;
@@ -122,7 +140,7 @@ function render() {
 }
 function row(i, plain) {
   const li = document.createElement('li'), img = document.createElement('img'), d = document.createElement('div'), t = document.createElement('p');
-  img.src = thumb(i.videoId); img.alt = ''; img.loading = 'lazy';
+  img.alt = ''; img.loading = 'lazy'; picture(img, i.videoId);
   t.className = 't'; t.textContent = i.title; d.append(t);
   const m = i.again ? 'Wiederholung' : i.by ? 'Von ' + i.by : i.channel;
   if (m) { const p = document.createElement('p'); p.className = 'meta'; p.textContent = m; d.append(p); }
@@ -178,14 +196,14 @@ function tick() {
   if (running) sawEnd = sec <= 10 ? S.target : 0;
   // Zu Silvester bleibt nach der Null kurz der Neujahrsgruß stehen
   const greet = S.silvester && ms !== null && ms <= 0 && ms > -6000 && sawEnd === S.target;
-  const big = running && sec <= 10 ? String(sec) : greet ? (year ? `Prosit Neujahr ${year}!` : 'Es ist so weit!') : '';
+  // Ist der Player zu sehen (auch schon beim Laden), darf nichts darüber liegen: Dann zählt nur der Kopf
+  const big = !$('players').hidden ? '' : running && sec <= 10 ? String(sec) : greet ? (year ? `Prosit Neujahr ${year}!` : 'Es ist so weit!') : '';
   if (big !== finalText) {
     finalText = big; fin.hidden = !big; fin.textContent = big;
     fin.className = greet ? 'greet' : sec % 2 ? 'odd' : '';
     if (S.silvester && big) greet ? celebrate(30, 0.22) : celebrate(1.5, 0.45);
   }
   countdownVoice(ms);
-  warm(ms, running);
 }
 setInterval(tick, 100);
 
@@ -236,20 +254,18 @@ function speak(n, wait = 0, name = S.voice) {
   }
 }
 function duck(on) { // Musik leiser, solange gezählt wird
-  if (!P.main || on === (ducked !== null)) return;
+  if (!player || on === (ducked !== null)) return;
   if (SINGLE) {
     const c = S.current;
-    if (on) { ducked = loaded || ''; if (c && !c.paused) { lastCmd = Date.now(); P.main.pauseVideo(); beat(); } }
+    if (on) { ducked = loaded || ''; if (c && !c.paused) { lastCmd = Date.now(); player.pauseVideo(); beat(); } }
     else {
       const same = ducked && ducked === loaded; ducked = null;
-      if (same && c && !c.paused) { lastCmd = Date.now(); P.main.playVideo(); }
+      if (same && c && !c.paused) { lastCmd = Date.now(); player.playVideo(); }
     }
     return;
   }
-  if (on) ducked = P[front].getVolume();
-  const v = on ? Math.round(ducked * 0.25) : ducked;
-  if (!on) ducked = null;
-  P.main.setVolume(v); P.finale.setVolume(v);
+  if (on) { ducked = player.getVolume(); player.setVolume(Math.round(ducked * 0.25)); }
+  else { player.setVolume(ducked); ducked = null; }
 }
 function countdownVoice(ms) {
   if (active && S.count) loadClip(S.voice);
@@ -257,16 +273,18 @@ function countdownVoice(ms) {
   if (countTarget !== S.target) { countTarget = S.target; counted = 11; }
   if (!active || !S.count || ms === null || ms > 10000 + LEAD || ms < -700) return duck(false);
   const n = Math.max(0, Math.ceil((ms - LEAD) / 1000));
-  if (n < counted && ms > -LEAD) { counted = n; duck(true); speak(n, ms - n * 1000); }
+  // Mit Countdown-Song ruht die Musik schon; leiser wird sie nur ohne ihn
+  const c = S.current;
+  if (c && (c.hold || c.kind === 'finale')) duck(false);
+  if (n < counted && ms > -LEAD) { counted = n; if (!c || (!c.hold && c.kind !== 'finale')) duck(true); speak(n, ms - n * 1000); }
 }
 
 /* ---------- YouTube ---------- */
-const P = { main: null, finale: null }; // auf iPad/iPhone beide derselbe Player
-let ready = null;      // Promise, sobald beide Player bereit sind
+// Genau ein Player, immer sichtbar (Vorgabe von YouTube)
+let player = null;
+let ready = null;      // Promise, sobald der Player bereit ist
 let loaded = null;     // playId, die gerade geladen ist
-let front = 'main';
-let warmState = '';    // '' | 'loading' | 'ready'
-let warmVideo = '';
+let prep = null;       // vorbereiteter Countdown-Song: { playId, wasMuted, state: 'loading' | 'ready' }
 let lastCmd = 0;       // letzter Befehl von uns; danach kurz keine Pause-Meldungen auswerten
 let wasPaused = false;
 
@@ -280,43 +298,56 @@ function loadApi() {
     document.head.append(s);
   });
 }
-function makePlayer(which, el) {
+function makePlayer() {
   return new Promise(ok => {
-    P[which] = new YT.Player(el, {
+    const p = new YT.Player('yt', {
       width: '100%', height: '100%',
       playerVars: { playsinline: 1, rel: 0, origin: location.origin },
-      events: { onReady: () => ok(), onStateChange: e => onState(which, e.data), onError: e => onError(which, e.data) },
+      events: { onReady: () => { player = p; ok(); }, onStateChange: e => onState(e.data), onError: () => onError() },
     });
   });
 }
-function show(which) {
-  front = which;
-  $('slotMain').classList.toggle('front', which === 'main');
-  $('slotFinale').classList.toggle('front', which === 'finale');
-}
 async function activate() {
+  allow();
   unlockVoice();
   $('listen').disabled = true;
+  celebrate.stop(); $('final').hidden = true; finalText = '';
   $('players').hidden = false;
   try {
-    if (!ready) ready = loadApi().then(() => SINGLE ? makePlayer('main', 'ytMain').then(() => { P.finale = P.main; }) : Promise.all([makePlayer('main', 'ytMain'), makePlayer('finale', 'ytFinale')]));
+    if (!ready) ready = loadApi().then(makePlayer);
     await ready;
     if (isAdmin) await api('host', { on: true });
     active = true; loaded = null; claimed = Date.now();
-  } catch (e) { ready = P.main ? ready : null; $('players').hidden = true; say(e.message, true); }
+  } catch (e) { ready = player ? ready : null; $('players').hidden = true; say(e.message, true); }
   $('listen').disabled = false;
   render(); sync(); beat();
 }
 let claimed = 0;
 function deactivate(tell) {
   duck(false);
-  active = false; loaded = null; warmState = '';
-  P.main.stopVideo(); P.finale.stopVideo();
+  endPrep();
+  active = false; loaded = null;
+  player.stopVideo();
   $('players').hidden = true;
   if (tell && isAdmin) quiet('host', { on: false });
   render();
 }
-const est = c => c.playing && !c.paused ? c.pos + (now() - c.at) / 1000 : c.pos;
+const est = c => c.playing && !c.paused && !c.hold ? c.pos + (now() - c.at) / 1000 : c.pos;
+
+/* Countdown-Song vorbereiten. Am Rechner stumm anspielen und anhalten, damit er bei null sofort
+   startet. Am iPad lässt sich der Ton nicht verlässlich stummschalten, dort nur vormerken. */
+function prepare(c) {
+  const video = { videoId: c.item.videoId, startSeconds: c.pos };
+  lastCmd = Date.now();
+  if (SINGLE) { prep = { playId: c.playId, state: 'ready' }; player.cueVideoById(video); return; }
+  prep = { playId: c.playId, wasMuted: player.isMuted(), state: 'loading' };
+  player.mute();
+  player.loadVideoById(video);
+}
+function endPrep() {
+  if (prep && prep.wasMuted === false) player.unMute();
+  prep = null;
+}
 
 function sync() {
   if (!active || !S) return;
@@ -324,49 +355,44 @@ function sync() {
   if (isAdmin && S.hostId && S.hostId !== device && Date.now() - claimed > 1500) return deactivate(false);
   const c = S.current;
   if (!c) {
-    if (loaded) { P[front].stopVideo(); loaded = null; }
+    endPrep();
+    if (loaded) { player.stopVideo(); loaded = null; }
     return;
   }
   if (c.playId !== loaded) {
     loaded = c.playId; lastCmd = Date.now(); wasPaused = c.paused;
-    const which = c.kind === 'finale' && !SINGLE ? 'finale' : 'main';
-    const p = P[which], other = P[which === 'main' ? 'finale' : 'main'];
-    p.setVolume(P[front].getVolume());
-    if (P[front].isMuted() && front !== which) p.mute(); else if (which === 'finale') p.unMute();
-    const prepared = which === 'finale' && warmState && warmState !== 'broken' && warmVideo === c.item.videoId && est(c) - c.item.start < 3;
-    warmState = '';
-    show(which);
-    if (prepared) p.playVideo();
-    else p.loadVideoById({ videoId: c.item.videoId, startSeconds: Math.max(0, Math.floor(est(c))) });
-    if (!SINGLE) { if (which === 'main') P.finale.stopVideo(); else other.pauseVideo(); }
-    if (c.paused) p.pauseVideo();
+    endPrep();
+    if (c.hold) return prepare(c);
+    player.loadVideoById({ videoId: c.item.videoId, startSeconds: Math.max(0, Math.floor(est(c))) });
+    if (c.paused) player.pauseVideo();
     return;
   }
-  const p = P[front];
+  if (c.hold) return;
+  if (prep) { // null erreicht: los
+    const loading = prep.state === 'loading';
+    endPrep();
+    lastCmd = Date.now(); wasPaused = c.paused;
+    if (loading) player.seekTo(c.pos, true);
+    player.playVideo();
+    return;
+  }
   if (c.paused !== wasPaused) {
     wasPaused = c.paused; lastCmd = Date.now();
-    if (c.paused) p.pauseVideo(); else p.playVideo();
-  } else if (!isAdmin && c.playing && !c.paused && p.getPlayerState() === 1 && Math.abs(p.getCurrentTime() - est(c)) > 4) {
-    p.seekTo(est(c), true); // Mithörer an das Abspielgerät angleichen
+    if (c.paused) player.pauseVideo(); else player.playVideo();
+  } else if (!isAdmin && c.playing && !c.paused && player.getPlayerState() === 1 && Math.abs(player.getCurrentTime() - est(c)) > 4) {
+    player.seekTo(est(c), true); // Mithörer an das Abspielgerät angleichen
   }
 }
-// Countdown-Song schon vorher stumm anspielen: dann startet er bei null ohne Ladezeit
-function warm(ms, running) {
-  if (SINGLE || !active || !running || !S.finale || ms > 60000 || ms < 2500) return;
-  if (S.current && S.current.kind === 'finale') return;
-  if (warmState && warmVideo === S.finale.videoId) return;
-  warmState = 'loading'; warmVideo = S.finale.videoId;
-  P.finale.mute();
-  P.finale.loadVideoById({ videoId: S.finale.videoId, startSeconds: S.finale.start });
-}
-function onState(which, st) {
+function onState(st) {
   if (!active) return;
-  if (which === 'finale' && warmState) {
-    if (st === 1 && warmState === 'loading') { warmState = 'ready'; P.finale.pauseVideo(); P.finale.seekTo(S.finale.start, true); }
+  const c = S.current;
+  if (!c || c.playId !== loaded) return;
+  if (c.hold) {
+    // Bis null bleibt der Song stehen, auch wenn jemand auf das Video tippt
+    if (st === 1) { lastCmd = Date.now(); player.pauseVideo(); player.seekTo(c.pos, true); if (prep) prep.state = 'ready'; }
     return;
   }
-  const c = S.current;
-  if (which !== front || !c || c.playId !== loaded || !isAdmin) return;
+  if (!isAdmin) return;
   if (st === 0) quiet('ended', { playId: c.playId });
   if (st === 1) {
     beat();
@@ -374,24 +400,23 @@ function onState(which, st) {
   }
   if (st === 2) setTimeout(() => { // direkt im Video auf Pause getippt
     const n = S.current;
-    if (active && !(SINGLE && ducked !== null) && n && n.playId === c.playId && loaded === n.playId && !n.paused && P[front].getPlayerState() === 2 && Date.now() - lastCmd > 1500) {
+    if (active && !(SINGLE && ducked !== null) && n && !n.hold && n.playId === c.playId && loaded === n.playId && !n.paused && player.getPlayerState() === 2 && Date.now() - lastCmd > 1500) {
       wasPaused = true; quiet('pause', { playId: n.playId, paused: true });
     }
   }, 700);
 }
-function onError(which) {
+function onError() {
   if (!active) return;
-  if (which === 'finale' && warmState) { say('Der Countdown-Song lässt sich nicht abspielen. Leg in den Einstellungen einen anderen fest.', true); warmState = 'broken'; return; }
   const c = S.current;
-  if (which !== front || !c || c.playId !== loaded || !isAdmin) return;
-  say(`„${c.item.title}“ lässt sich nicht abspielen und wurde übersprungen.`, true);
+  if (!c || c.playId !== loaded || !isAdmin) return;
+  say(c.hold ? 'Der Countdown-Song lässt sich nicht abspielen. Leg in den Einstellungen einen anderen fest.' : `„${c.item.title}“ lässt sich nicht abspielen und wurde übersprungen.`, true);
   quiet('ended', { playId: c.playId, failed: true });
 }
 function beat() {
   if (!active || !isAdmin) return;
-  const c = S.current, p = P[front];
+  const c = S.current;
   const d = {};
-  if (c && c.playId === loaded) { d.playId = c.playId; d.pos = p.getCurrentTime() || c.pos; d.playing = p.getPlayerState() === 1; }
+  if (c && !c.hold && c.playId === loaded) { d.playId = c.playId; d.pos = player.getCurrentTime() || c.pos; d.playing = player.getPlayerState() === 1; }
   quiet('progress', d);
 }
 setInterval(beat, 4000);
@@ -399,7 +424,7 @@ setInterval(beat, 4000);
 let needTap = false;
 setInterval(() => {
   const c = S && S.current;
-  const t = !!(active && c && !c.paused && ducked === null && Date.now() - lastCmd > 3000 && [-1, 5].includes(P[front].getPlayerState()));
+  const t = !!(active && c && !c.paused && !c.hold && ducked === null && Date.now() - lastCmd > 3000 && [-1, 5].includes(player.getPlayerState()));
   if (t !== needTap) { needTap = t; render(); }
 }, 1000);
 // Bildschirm anlassen, solange hier Musik läuft oder das Vollbild offen ist

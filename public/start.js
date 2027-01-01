@@ -30,6 +30,10 @@ preview(); setInterval(preview, 200);
 call('/api/account/me').catch(() => ({})).then(({ user }) => {
   form.hidden = !user;
   document.getElementById('guest').hidden = !!user;
+  // Konten von früher haben noch nicht zugestimmt
+  const ask = !!user && !user.accepted;
+  document.getElementById('fTerms').hidden = !ask;
+  form.elements.terms.required = ask;
 });
 config.then(c => { document.getElementById('signup').hidden = !c.registration; });
 
@@ -41,7 +45,7 @@ form.addEventListener('submit', async ev => {
   btn.disabled = true; err.hidden = true;
   try {
     const el = form.elements, timed = el.timed.checked;
-    const j = await call('/api/events', { name: el.name.value, target: timed ? new Date(el.target.value).getTime() : null, finale: timed ? el.finale.value : '', silvester: el.silvester.checked });
+    const j = await call('/api/events', { name: el.name.value, target: timed ? new Date(el.target.value).getTime() : null, finale: timed ? el.finale.value : '', silvester: el.silvester.checked, terms: el.terms.checked });
     location.href = '/admin/' + j.adminToken;
   } catch (e) {
     if (e.status === 401) return location.assign('/anmelden');

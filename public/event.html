@@ -10,10 +10,14 @@
 </header>
 <main>
   <section id="stage">
-    <div id="players" hidden><div class="slot" id="slotMain"><div id="ytMain"></div></div><div class="slot" id="slotFinale"><div id="ytFinale"></div></div></div>
+    <div id="players" hidden><div id="yt"></div></div>
     <div id="now">
       <img id="cover" alt="" hidden>
       <div><p id="nowState"></p><h2 id="nowTitle"></h2><p id="nowMeta"></p></div>
+    </div>
+    <div id="consent" class="panel" hidden>
+      <p>Video und Vorschaubilder kommen von YouTube (Google). Erst wenn du zustimmst, werden Daten an Google übertragen. Mit „Hier abspielen“ oder „Hier mithören“ stimmst du ebenfalls zu.</p>
+      <button id="allow" class="quiet">YouTube laden</button>
     </div>
     <div class="row">
       <button id="listen" class="quiet"></button>
@@ -74,4 +78,5 @@
 </main>
 <div id="final" hidden aria-hidden="true"></div>
 <canvas id="burst" hidden aria-hidden="true"></canvas>
-<script src="/qrcode.js"></script><script src="/look.js"></script><script src="/event.js"></script></body></html>
+<footer id="foot"><button id="revoke" class="linklike" hidden>YouTube-Zustimmung widerrufen</button></footer>
+<script src="/gemeinsam.js"></script><script src="/qrcode.js"></script><script src="/look.js"></script><script src="/event.js"></script></body></html>

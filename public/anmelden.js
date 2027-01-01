@@ -28,6 +28,8 @@ function show() {
   $('pwLabel').textContent = view.password || '';
   $('pwHint').hidden = !view.fresh;
   const el = form.elements;
+  $('fTerms').hidden = name !== 'registrieren';
+  el.terms.required = name === 'registrieren';
   el.email.required = !!view.email;
   el.password.required = !!view.password;
   el.password.minLength = view.fresh ? 10 : 0;
@@ -45,7 +47,7 @@ form.onsubmit = async e => {
   btn.disabled = true; err.hidden = true;
   const v = view, el = form.elements;
   try {
-    await call('/api/account/' + v.action, { email: el.email.value, password: el.password.value, token });
+    await call('/api/account/' + v.action, { email: el.email.value, password: el.password.value, terms: el.terms.checked, token });
     if (v.done) { form.hidden = true; $('done').textContent = v.done; $('done').hidden = false; el.password.value = ''; }
     else location.href = '/konto';
   } catch (x) { err.textContent = x.message; err.hidden = false; }

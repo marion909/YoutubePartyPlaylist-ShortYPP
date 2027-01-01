@@ -26,6 +26,8 @@ const YT_KEY = process.env.YOUTUBE_API_KEY || '';
 const YT_API = process.env.YT_API_URL || 'https://www.googleapis.com/youtube/v3';
 const REGION = process.env.REGION || 'AT';
 const MAX_QUEUE = 300;
+const HOLD_MS = 10500; // so lange vor null wird angehalten und der Countdown-Song vorbereitet
+const LATE_MS = 5 * 60e3;
 const PUBLIC = path.join(__dirname, 'public');
 
 /* ---------- Speicher ---------- */
@@ -34,7 +36,7 @@ const store = require('./lib/store')(DATA_DIR);
 function logPlay(ev, item, time = Date.now()) {
   const at = ev.plays.findIndex(p => p.videoId === item.videoId);
   const old = at < 0 ? { count: 0 } : ev.plays.splice(at, 1)[0];
-  ev.plays.unshift({ videoId: item.videoId, title: item.title, count: old.count + 1, last: time });
+  ev.plays.unshift({ videoId: item.videoId, title: item.title, count: old.count + 1, last: time, fetched: item.fetched });
   if (ev.plays.length > 500) ev.plays.pop();
   ev.playsRev = (ev.playsRev || 0) + 1;
 }
@@ -103,20 +105,28 @@ function parseYouTube(raw) {
   return { videoId: id, start: Math.min(start, 86400) };
 }
 
-async function lookup(raw) {
-  const v = parseYouTube(raw);
-  if (!v) throw new Fail(400, 'Das ist kein gültiger YouTube-Link zu einem Video.');
-  const watch = 'https://www.youtube.com/watch?v=' + v.videoId;
+// Angaben zu einem Video: ok, gone (gibt es nicht mehr oder nicht einbettbar) oder retry (Störung)
+async function fetchVideo(videoId) {
+  const watch = 'https://www.youtube.com/watch?v=' + videoId;
   let r;
   try {
     r = await fetch(`${OEMBED}?format=json&url=${encodeURIComponent(watch)}`, { signal: AbortSignal.timeout(6000) });
-  } catch {
-    return { ...v, title: 'YouTube-Video ' + v.videoId, channel: '' }; // YouTube gerade nicht erreichbar
-  }
-  if (r.status === 401 || r.status === 403) throw new Fail(400, 'Dieses Video darf nur auf YouTube selbst abgespielt werden. Nimm eine andere Version des Titels.');
-  if (r.status === 400 || r.status === 404) throw new Fail(400, 'Dieses Video gibt es nicht oder es ist privat.');
-  const j = r.ok ? await r.json().catch(() => ({})) : {};
-  return { ...v, title: text(j.title, 200) || 'YouTube-Video ' + v.videoId, channel: text(j.author_name, 100) };
+  } catch { return { state: 'retry' }; }
+  if ([401, 403, 404].includes(r.status)) return { state: 'gone', status: r.status };
+  const j = r.ok ? await r.json().catch(() => null) : null;
+  if (!j) return { state: 'retry', status: r.status };
+  return { state: 'ok', title: text(j.title, 200) || 'YouTube-Video ' + videoId, channel: text(j.author_name, 100) };
+}
+
+async function lookup(raw) {
+  const v = parseYouTube(raw);
+  if (!v) throw new Fail(400, 'Das ist kein gültiger YouTube-Link zu einem Video.');
+  const info = await fetchVideo(v.videoId);
+  if (info.status === 401 || info.status === 403) throw new Fail(400, 'Dieses Video darf nur auf YouTube selbst abgespielt werden. Nimm eine andere Version des Titels.');
+  if (info.status === 400 || info.status === 404) throw new Fail(400, 'Dieses Video gibt es nicht oder es ist privat.');
+  // YouTube gerade nicht erreichbar: Platzhalter, fetched 0 holt den Titel später nach
+  if (info.state !== 'ok') return { ...v, title: 'YouTube-Video ' + v.videoId, channel: '', fetched: 0 };
+  return { ...v, title: info.title, channel: info.channel, fetched: Date.now() };
 }
 
 /* ---------- YouTube-Suche ----------
@@ -167,17 +177,17 @@ async function searchYouTube(q) {
 /* ---------- Ablauf ---------- */
 const playId = () => rnd(6);
 function position(cur, now = Date.now()) {
-  return cur.playing && !cur.paused ? cur.pos + (now - cur.at) / 1000 : cur.pos;
+  return cur.playing && !cur.paused && !cur.hold ? cur.pos + (now - cur.at) / 1000 : cur.pos;
 }
 function start(ev, item, kind, pos) {
   ev.current = { playId: playId(), kind, item, pos: pos ?? item.start ?? 0, at: Date.now(), playing: false, paused: false };
 }
 function next(ev) {
   if (ev.interrupted) {
-    const { item, pos } = ev.interrupted;
+    const { item, pos, logged } = ev.interrupted;
     ev.interrupted = null;
     start(ev, item, 'song', pos);
-    ev.current.logged = true; // Fortsetzung zählt nicht als neues Abspielen
+    ev.current.logged = logged !== false; // Fortsetzung zählt nicht als neues Abspielen
     return;
   }
   if (!ev.queue.length && ev.repeat && ev.history.length) {
@@ -196,15 +206,43 @@ function finish(ev, keep) { // aktueller Titel ist zu Ende (keep) oder wurde üb
   }
   next(ev);
 }
-function fireFinale(ev) {
-  ev.fired = true;
-  if (!ev.finale) return;
+/* Countdown-Ende: Kurz vor null hält der laufende Titel an, der Countdown-Song liegt mit
+   „hold“ bereit und der eine sichtbare Player bereitet ihn vor. Bei null fällt „hold“ weg. */
+function interrupt(ev) {
   const cur = ev.current;
-  if (cur && cur.kind === 'song') {
-    if (ev.resume) ev.interrupted = { item: cur.item, pos: position(cur) };
-    else ev.history.push(cur.item);
-  }
+  if (cur && cur.kind === 'song') ev.interrupted = { item: cur.item, pos: position(cur), logged: !!cur.logged };
   start(ev, ev.finale, 'finale');
+}
+function dropInterrupted(ev) { // ohne Fortsetzung zählt der unterbrochene Titel als gespielt
+  if (ev.resume || !ev.interrupted) return;
+  ev.history.push(ev.interrupted.item);
+  ev.interrupted = null;
+}
+function hold(ev) { interrupt(ev); ev.current.hold = true; }
+function release(ev) { // bei null: der vorbereitete Song startet
+  delete ev.current.hold;
+  ev.current.at = Date.now();
+  dropInterrupted(ev);
+}
+function cancelHold(ev) { // Countdown geändert oder Song kaputt: weiter wie vorher
+  if (!ev.current?.hold) return;
+  ev.current = null;
+  next(ev);
+}
+function countdown(ev, now) { // liefert true, wenn sich etwas geändert hat
+  if (!ev.target || ev.fired) return false;
+  const held = !!ev.current?.hold;
+  const usable = ev.finale && ev.failedTarget !== ev.target;
+  if (now >= ev.target) {
+    ev.fired = true;
+    const late = now - ev.target >= LATE_MS; // der Server lief zu lange nicht
+    if (held && late) cancelHold(ev);
+    else if (held) release(ev);
+    else if (usable && !late) { interrupt(ev); dropInterrupted(ev); }
+    return true;
+  }
+  if (usable && !held && ev.target - now <= HOLD_MS) { hold(ev); return true; }
+  return false;
 }
 
 /* ---------- Live-Verbindung (Server-Sent Events) ---------- */
@@ -228,11 +266,7 @@ function changed(ev) { alive(ev); store.saveEvent(ev); push(ev); }
 setInterval(() => {
   const now = Date.now();
   for (const ev of events.values()) {
-    if (ev.target && !ev.fired && now >= ev.target) {
-      if (now - ev.target < 5 * 60e3) fireFinale(ev); // sonst lief der Server zu lange nicht
-      else ev.fired = true;
-      changed(ev);
-    }
+    if (countdown(ev, now)) changed(ev);
     const l = live.get(ev.id);
     if (l.online && now - l.hostSeen > 20e3) { l.online = false; push(ev); }
   }
@@ -264,6 +298,7 @@ async function createEvent(b, ip, sid) {
   const n = (createHits.get(ip) || 0) + 1;
   createHits.set(ip, n);
   if (n > 30) throw new Fail(429, 'Zu viele Events in kurzer Zeit. Probier es in einer Stunde noch einmal.');
+  if (!user.accepted && b.terms !== true) throw new Fail(400, 'Bitte akzeptiere die Nutzungsbedingungen.'); // Konten von früher
   const name = text(b.name, 80);
   if (!name) throw new Fail(400, 'Gib dem Event einen Namen.');
   const target = parseTarget(b.target);
@@ -275,6 +310,7 @@ async function createEvent(b, ip, sid) {
     id: rnd(9), owner: user.id, adminToken: rnd(18), userToken: shortToken(), created: Date.now(), name, target, fired: false,
     finale, silvester: !!b.silvester, resume: true, repeat: true, current: null, interrupted: null, queue: [], history: [],
   };
+  accounts.accept(user);
   register(ev);
   store.saveEvent(ev);
   return { adminToken: ev.adminToken, userToken: ev.userToken };
@@ -331,7 +367,7 @@ function fromHost(ev, b) {
 const adminActions = {
   plays(ev) { return { items: ev.plays }; },
   skip(ev, b) {
-    if (!ev.current || (b.playId && b.playId !== ev.current.playId)) return;
+    if (!ev.current || ev.current.hold || (b.playId && b.playId !== ev.current.playId)) return;
     finish(ev, false);
     changed(ev);
   },
@@ -341,7 +377,7 @@ const adminActions = {
   },
   pause(ev, b) {
     const cur = ev.current;
-    if (!cur || (b.playId && b.playId !== cur.playId)) return;
+    if (!cur || cur.hold || (b.playId && b.playId !== cur.playId)) return;
     cur.pos = position(cur);
     cur.at = Date.now();
     cur.paused = !!b.paused;
@@ -369,6 +405,8 @@ const adminActions = {
     if (['gruppe', 'mann', 'aufgedreht', 'geraet'].includes(b.voice)) upd.voice = b.voice;
     if ('count' in b) upd.count = !!b.count;
     Object.assign(ev, upd);
+    if ('finale' in upd) delete ev.failedTarget;
+    if ('target' in upd || 'finale' in upd) cancelHold(ev); // die Schleife hält bei Bedarf neu an
     changed(ev);
   },
   host(ev, b) { // dieses Gerät übernimmt die Wiedergabe
@@ -384,7 +422,7 @@ const adminActions = {
     let tell = !l.online;
     l.online = true;
     const cur = ev.current;
-    if (cur && cur.playId === b.playId && Number.isFinite(b.pos)) {
+    if (cur && !cur.hold && cur.playId === b.playId && Number.isFinite(b.pos)) {
       const drift = Math.abs(position(cur) - b.pos);
       const playing = !!b.playing;
       if (drift > 2 || playing !== cur.playing) tell = true;
@@ -397,7 +435,11 @@ const adminActions = {
   ended(ev, b) {
     fromHost(ev, b);
     if (!ev.current || ev.current.playId !== b.playId) return;
-    finish(ev, !b.failed);
+    if (ev.current.hold) {
+      if (!b.failed) return;
+      ev.failedTarget = ev.target; // nicht sofort wieder anhalten
+      cancelHold(ev);
+    } else finish(ev, !b.failed);
     changed(ev);
   },
   claim(ev, b, ctx) { // altes Event ohne Konto übernehmen
@@ -466,10 +508,10 @@ const server = http.createServer(async (req, res) => {
     const ip = text(req.headers['x-real-ip'], 60) || req.socket.remoteAddress;
     if (req.method === 'GET') {
       if (own(PAGES, p)) return sendFile(res, PAGES[p]);
-      if (p === '/api/config') return json(res, 200, { registration: accounts.open(), imprint: webUrl(process.env.IMPRINT_URL), privacy: webUrl(process.env.PRIVACY_URL) });
+      if (p === '/api/config') return json(res, 200, { registration: accounts.open(), imprint: webUrl(process.env.IMPRINT_URL), privacy: webUrl(process.env.PRIVACY_URL), terms: webUrl(process.env.TERMS_URL) });
       if (p === '/api/account/me') {
         const user = accounts.get(sessionId(req));
-        return json(res, 200, { user: user && { email: user.email } });
+        return json(res, 200, { user: user && { email: user.email, accepted: !!user.accepted } });
       }
       if (p === '/api/account/events') {
         const user = needUser(accounts.get(sessionId(req)));
@@ -527,4 +569,9 @@ const server = http.createServer(async (req, res) => {
     else res.end();
   }
 });
+const refresh = require('./lib/refresh')({ events, fetchVideo, changed });
+const runRefresh = () => refresh().catch(e => console.error('Auffrischen fehlgeschlagen:', e.message));
+setTimeout(runRefresh, Number(process.env.REFRESH_DELAY_MS) || 60e3).unref();
+setInterval(runRefresh, 86400e3).unref();
+
 server.listen(PORT, HOST, () => console.log(`Musikcountdown läuft auf Port ${PORT}`));

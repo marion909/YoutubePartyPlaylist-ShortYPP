@@ -29,7 +29,7 @@ Falls aaPanel eigene `location`-Regeln für `.js` und `.css` angelegt hat und di
 1. `.env.example` als `.env` kopieren.
 2. `BASE_URL` auf die öffentliche HTTPS-Adresse setzen. Daraus entstehen die Links in den Mails.
 3. `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` und `MAIL_FROM` vom Mailanbieter eintragen. Für die Absenderdomain SPF und DKIM einrichten, sonst landen die Mails im Spam.
-4. `IMPRINT_URL` und `PRIVACY_URL` eintragen. Die App speichert E-Mail-Adressen, dafür brauchst du eine Datenschutzerklärung.
+4. `IMPRINT_URL`, `PRIVACY_URL` und `TERMS_URL` eintragen. Vorlagen für Datenschutz und Nutzungsbedingungen liegen unter `docs/`; ausfüllen, prüfen lassen und auf deiner Website veröffentlichen. Links zu YouTube-Nutzungsbedingungen und Google-Datenschutz zeigt die App selbst.
 5. Neu starten und selbst ein Konto anlegen.
 
 Die Registrierung ist offen für alle. Mit `REGISTRATION=off` nimmst du keine neuen Konten mehr an; bestehende funktionieren weiter. Ohne `SMTP_HOST` und `BASE_URL` kann sich niemand registrieren.
@@ -68,7 +68,7 @@ Entweder in aaPanel setzen oder in die Datei `.env` schreiben.
 | `REGISTRATION` | `off` sperrt neue Konten | offen |
 | `MAX_EVENTS` | Events je Konto | `20` |
 | `SEARCH_PER_DAY` | Neue Suchen je Konto und Tag | `25` |
-| `IMPRINT_URL`, `PRIVACY_URL` | Links im Seitenfuß | leer |
+| `IMPRINT_URL`, `PRIVACY_URL`, `TERMS_URL` | Links im Seitenfuß | leer |
 | `MAIL_DEV` | `1` schreibt Mails nur ins Log, nur zum Testen | aus |
 | `YOUTUBE_API_KEY` | Schlüssel für die Suche | leer |
 | `REGION` | Land für die Suche | `AT` |
@@ -81,13 +81,15 @@ Entweder in aaPanel setzen oder in die Datei `.env` schreiben.
 3. Gäste scannen den QR-Code.
 4. Vorher einmal proben: in den Einstellungen „1 Min.“ antippen.
 
-Der Countdown-Song wird in der letzten Minute stumm vorgeladen, damit er bei null sofort startet. YouTube kann trotzdem Werbung einblenden.
+Gut 10 Sekunden vor null hält die Musik an und der Countdown-Song wird im Video vorbereitet, damit er bei null startet. YouTube kann trotzdem Werbung einblenden.
+
+**Zustimmung:** Video und Vorschaubilder kommen erst nach einem Tipp auf „YouTube laden“ oder „Hier abspielen“. Am Abspielgerät zählt der Kopf der Seite herunter, damit nichts über dem Video liegt; Gäste ohne Video sehen die große Zahl.
 
 **YouTube Premium:** Im selben Browser, der die Musik abspielt, zuerst auf youtube.com mit dem Premium-Konto anmelden. Kein Inkognito-Fenster verwenden und Drittanbieter-Cookies für youtube.com erlauben, sonst erkennt der eingebettete Player das Konto nicht.
 
-**Mitzählen:** Von 10 bis 0 zählt eine Stimme auf dem Gerät, das die Musik abspielt; die Musik wird dabei leiser. In den Einstellungen gibt es Partygruppe, Männerstimme, aufgedrehte Stimme und die Stimme des Geräts, jeweils zum Anhören. Eigene Aufnahmen sind möglich: `public/zaehlen-gruppe.mp3` ersetzen. Die Datei enthält elf Abschnitte zu genau 1,5 Sekunden, von „Null“ bis „Zehn“, jeweils ohne Pause am Anfang.
+**Mitzählen:** Von 10 bis 0 zählt eine Stimme auf dem Gerät, das die Musik abspielt; mit Countdown-Song ruht dabei die Musik, ohne ihn wird sie leiser. In den Einstellungen gibt es Partygruppe, Männerstimme, aufgedrehte Stimme und die Stimme des Geräts, jeweils zum Anhören. Eigene Aufnahmen sind möglich: `public/zaehlen-gruppe.mp3` ersetzen. Die Datei enthält elf Abschnitte zu genau 1,5 Sekunden, von „Null“ bis „Zehn“, jeweils ohne Pause am Anfang.
 
-**iPad:** Safari verwenden, dort bei YouTube anmelden. Startet die Musik nicht von selbst, einmal direkt auf das Video tippen; das reicht für den Abend. Beim Mitzählen pausiert die Musik, weil iPadOS keine Lautstärkeregelung durch Webseiten erlaubt. Der Countdown-Song lädt am iPad erst bei null und setzt darum etwas später ein als am Laptop.
+**iPad:** Safari verwenden, dort bei YouTube anmelden. Startet die Musik nicht von selbst, einmal direkt auf das Video tippen; das reicht für den Abend. Der Countdown-Song lädt am iPad erst bei null und setzt darum etwas später ein als am Laptop. Ohne Countdown-Song pausiert die Musik beim Mitzählen, weil iPadOS keine Lautstärkeregelung durch Webseiten erlaubt.
 
 **Silvester-Look:** Schalter ganz oben in den Einstellungen, gilt sofort für alle Gäste. Der Gruß „Prosit Neujahr“ mit Jahreszahl erscheint, wenn der Countdown am 1. Jänner um 0 Uhr endet.
 

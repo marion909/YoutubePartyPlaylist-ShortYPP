@@ -164,11 +164,13 @@ const Look = (() => {
       if (performance.now() > until) works.every = 0;
       works.frame(Math.min(0.05, (now - last) / 1000)); last = now; requestAnimationFrame(loop);
     }
-    return (seconds, every) => {
+    const fire = (seconds, every) => {
       if (calm.matches) return;
       until = performance.now() + seconds * 1000; works.every = every;
       if (!on) { on = true; works.pause = 0; cv.hidden = false; last = performance.now(); requestAnimationFrame(loop); }
     };
+    fire.stop = () => { until = 0; works.rockets = []; works.bursts = []; cv.hidden = true; };
+    return fire;
   }
 
   function digits(sec) {

@@ -35,6 +35,8 @@ Ursprüngliche Anforderungen:
 | `lib/accounts.js` | Konten, Passwörter, Sitzungen, Mail-Links, Begrenzungen |
 | `lib/mail.js` | SMTP über `nodemailer`, mit `MAIL_DEV=1` nur Log |
 | `lib/util.js` | `Fail`, `rnd`, `text`, `limiter` |
+| `lib/refresh.js` | Titel auffrischen (30-Tage-Regel) |
+| `docs/` | Vorlagen für Datenschutz und Nutzungsbedingungen |
 | `public/anmelden.*` | Anmelden, Registrieren, Bestätigen, neues Passwort |
 | `public/konto.*` | „Meine Events“, Passwort ändern, Konto löschen |
 | `public/gemeinsam.js` | Anfragen und Seitenfuß für Start- und Konto-Seiten |
@@ -69,7 +71,7 @@ Fehler mit `throw new Fail(status, 'Text')` melden. `{ fallback: true }` blendet
 
 ### Event-Objekt
 
-`id, owner` (Konto-ID, fehlt bei alten Events), `adminToken, userToken, created, name, target` (Zeitstempel in ms oder `null` ohne Countdown), `fired` (Countdown ausgelöst), `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
+`id, owner` (Konto-ID, fehlt bei alten Events), `adminToken, userToken, created, name, target` (Zeitstempel in ms oder `null` ohne Countdown), `fired` (Countdown ausgelöst), `failedTarget`, `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
 
 - `current`: `{ playId, kind: 'song'|'finale', item, pos, at, playing, paused, logged }`. `playId` ist bei jedem Start neu und schützt vor doppelten oder verspäteten Meldungen.
 - `history`: gespielte Titel **für die Wiederholung**; wird geleert, sobald sie zurück in die Playlist wandern.
@@ -87,8 +89,11 @@ Fehler mit `throw new Fail(status, 'Text')` melden. `{ fallback: true }` blendet
 
 ## YouTube
 
-- **Zwei Player** am Desktop: Der Countdown-Song wird in der letzten Minute stumm angespielt und pausiert (`warm`), damit er bei null sofort startet.
-- **iPad/iPhone (`SINGLE`)**: nur ein Player. Nach den bekannten Safari-Einschränkungen startet Ton nur in einem angetippten Player, und die Lautstärke lässt sich nicht per Skript ändern. Darum kein Vorladen (Song startet etwas später), und beim Mitzählen pausiert die Musik, statt leiser zu werden.
+- **Genau ein Player, immer sichtbar.** Kein zweiter oder verdeckter Player, mindestens 200 × 200 px, **nichts darüber legen** (auch nicht `#final`, Feuerwerk oder Banner). Das verlangt YouTube.
+- **`hold`:** 10,5 s vor null legt der Server den laufenden Titel in `interrupted` und setzt den Countdown-Song als `current` mit `hold: true`. Bei null fällt `hold` weg, die `playId` bleibt. Am Desktop wird der Song in dieser Zeit stumm geladen und angehalten (`prepare`). `skip`, `pause`, `progress` und `ended` wirken währenddessen nicht; nur ein Abspielfehler beendet `hold` (`failedTarget` verhindert eine Schleife).
+- **iPad/iPhone (`SINGLE`)**: Ton startet nur in einem angetippten Player, die Lautstärke lässt sich nicht per Skript ändern. Darum dort nur `cueVideoById` (Song startet etwas später).
+- **Zustimmung:** Ohne `localStorage.youtube` wird nichts von YouTube geladen (Player und `i.ytimg.com`). Neue Bilder immer über `picture()` setzen.
+- **30 Tage:** Titel und Kanal haben `fetched`; `lib/refresh.js` frischt täglich auf. Neue Stellen, die Titel speichern, dort in `itemsOf` eintragen. Nie beim ersten „weg“ löschen: erst `missing` setzen, Löschen frühestens 20 Stunden später; meldet ein Lauf mehr als die Hälfte als weg, wird nichts gelöscht.
 - `lastCmd` unterscheidet eigene Befehle von Pausen, die jemand direkt im Video auslöst.
 - Titel und Gültigkeit kommen von oEmbed, ohne Schlüssel. 401/403 wird als „Einbetten verboten“ behandelt.
 - **Premium** lässt sich nicht einbauen. Es zählt das im Browser angemeldete Konto; Drittanbieter-Cookies müssen erlaubt sein. Werbung lässt sich nicht sicher verhindern.
@@ -127,6 +132,7 @@ Ohne Schlüssel oder bei erreichtem Limit erscheint ein Link zur YouTube-Suche. 
 
 ## Sicherheit
 
+- Registrieren und (bei alten Konten) Anlegen verlangen `terms: true`; der Zeitpunkt steht in `accepted`.
 - Für die Bedienung eines Events zählen nur die Links, absichtlich ohne Anmeldung. Das Konto dient zum Anlegen und Wiederfinden.
 - Die Route `/api/account/…` muss **vor** der allgemeinen Regel `/api/<token>/<aktion>` stehen.
 - Passwörter mit `scrypt`, nie `scryptSync` (hält den Countdown an). Sitzungen und Mail-Codes werden nur als Hash gespeichert.
