@@ -1,0 +1,160 @@
+# Musikcountdown (YoutubePartyPlaylist-ShortYPP)
+
+Wissensstand für KI-Assistenten und Entwickler. Bedienung und Installation stehen in der `README.md`; hier steht, wie die App gebaut ist, warum sie so gebaut ist und was man leicht kaputt macht. Stand: 1. Jänner 2027.
+
+## Worum es geht
+
+Web-App für Partys. Ein Admin legt ein Event mit Countdown an. Gäste öffnen einen Link, sehen den Countdown und füllen gemeinsam eine YouTube-Playlist. Bei null unterbricht ein festgelegter Song die Playlist, danach geht sie weiter.
+
+Ursprüngliche Anforderungen:
+
+- Pro Event ein Admin-Link und ein Gäste-Link, ohne Anmeldung
+- Einstellbarer Countdown, danach der voreingestellte YouTube-Song
+- Alle können laufend Titel hinzufügen; der Admin kann überspringen und löschen
+- Betrieb auf eigenem Server mit aaPanel, Wiedergabe auch auf einem 10-Zoll-iPad
+
+## Feste Vorgaben
+
+1. **Die Startseite `/` darf nie auf ein bestehendes Event verweisen**, auch nicht über Listen im Browser-Speicher. `start.js` löscht dafür den alten `localStorage`-Eintrag `events`. Zugang zu Events soll später über Benutzerkonten kommen.
+2. Der Verlauf ist nur für Admins sichtbar.
+3. Oberfläche, Fehlermeldungen und Kommentare sind deutsch, per Du, mit österreichischem Datumsformat (`de-AT`, „Jänner“).
+4. Das Repo ist öffentlich: keine Schlüssel, Passwörter, Domains, Event-Links oder Event-Daten einchecken. `data/` und `.env` stehen in `.gitignore`.
+
+## Technik
+
+- Node.js ab 18, **keine npm-Abhängigkeiten**, kein Build-Schritt, kein Framework
+- Live-Daten über Server-Sent Events (SSE), Befehle über `POST` mit JSON
+- Speicherung in `data/events.json` (atomar über `.tmp` und Umbenennen)
+- Genau **ein** Prozess: Der Zustand liegt im Arbeitsspeicher, PM2-Cluster geht nicht
+- Dateien aus `public/` werden beim Start in den Speicher geladen. **Nach jeder Änderung neu starten.**
+
+| Datei | Inhalt |
+|---|---|
+| `server.js` | Speicher, YouTube-Abfragen, Suche, Ablaufsteuerung, SSE, API, HTTP |
+| `public/start.html`, `start.js` | Startseite: Event anlegen mit Live-Vorschau |
+| `public/event.html`, `event.js` | Event-Seite für Admin **und** Gäste (Rolle ergibt sich aus der URL) |
+| `public/look.js` | Countdown-Ziffern, Klangbalken, Silvesterhimmel, Feuerwerk |
+| `public/style.css` | Gesamtes Aussehen; Silvester über `body.silvester` und CSS-Variablen |
+| `public/fehlt.html` | Seite für ungültige Links |
+| `public/qrcode.js` | Fremdbibliothek, nicht ändern |
+| `public/zaehlen-*.mp3` | Zählstimmen |
+| `public/bricolage-v2.woff2` | Schrift mit Breiten-Achse (75 bis 100 %) |
+
+### Adressen und API
+
+| Adresse | Zweck |
+|---|---|
+| `GET /` | Startseite |
+| `GET /admin/<adminToken>`, `GET /e/<userToken>` | Event-Seite |
+| `GET /api/config` | Ist ein Passwort zum Anlegen nötig? |
+| `GET /api/stream/<token>` | SSE: schickt bei jeder Änderung den ganzen Zustand (`view()`) |
+| `POST /api/events` | Event anlegen |
+| `POST /api/<token>/<aktion>` | Aktion ausführen |
+
+Aktionen für alle: `add`, `search`. Nur Admin: `skip`, `remove`, `pause`, `settings`, `plays` (Verlauf), `delete` sowie vom Abspielgerät `host`, `progress`, `ended`. Neue Aktionen kommen in `userActions` oder `adminActions`; die Rechteprüfung ergibt sich daraus.
+
+`settings` nimmt auch einzelne Felder an. Neue Einstellungen brauchen: Übernahme in `settings`, Ausgabe in `view()` mit Standardwert für alte Events, Feld in `event.html`, `formKey` und `saveSettings` in `event.js`.
+
+Fehler mit `throw new Fail(status, 'Text')` melden. `{ fallback: true }` blendet beim Gast den Link zur YouTube-Suche ein.
+
+### Event-Objekt
+
+`id, adminToken, userToken, created, name, target` (Zeitstempel in ms), `fired` (Countdown ausgelöst), `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
+
+- `current`: `{ playId, kind: 'song'|'finale', item, pos, at, playing, paused, logged }`. `playId` ist bei jedem Start neu und schützt vor doppelten oder verspäteten Meldungen.
+- `history`: gespielte Titel **für die Wiederholung**; wird geleert, sobald sie zurück in die Playlist wandern.
+- `plays`: **sichtbarer Verlauf**, ein Eintrag je Video mit `count` und `last`, höchstens 500. Nicht mit `history` verwechseln.
+- Ältere Events haben manche Felder nicht. Immer Standardwerte vorsehen.
+
+## Ablauf
+
+- Der **Server** entscheidet, was läuft. Er prüft alle 100 ms, ob ein Countdown abgelaufen ist (`fireFinale`). War er beim Ablauf aus, holt er den Song nur innerhalb von 5 Minuten nach.
+- **Ein Admin-Gerät** („Hier abspielen“, `hostId`) ist maßgeblich für Position, Titelende und Fehler. Übernimmt ein anderes, hört das erste auf. Es meldet sich alle 4 Sekunden; nach 20 Sekunden Stille gilt es als offline.
+- **Gäste** können mithören. Sie folgen der Position, steuern aber nichts.
+- Clients rechnen mit der Serverzeit (`offset`), nicht mit der Geräteuhr.
+- Nach dem Countdown-Song läuft der unterbrochene Titel an derselben Stelle weiter (`resume`), sonst der nächste. Ist die Playlist leer, wird Gespieltes wiederholt (`repeat`); neue Wünsche kommen vor Wiederholungen.
+- Übersprungene Titel werden nicht wiederholt, zählen aber im Verlauf. Gezählt wird beim ersten Abspielen; eine Fortsetzung zählt nicht neu.
+
+## YouTube
+
+- **Zwei Player** am Desktop: Der Countdown-Song wird in der letzten Minute stumm angespielt und pausiert (`warm`), damit er bei null sofort startet.
+- **iPad/iPhone (`SINGLE`)**: nur ein Player. Nach den bekannten Safari-Einschränkungen startet Ton nur in einem angetippten Player, und die Lautstärke lässt sich nicht per Skript ändern. Darum kein Vorladen (Song startet etwas später), und beim Mitzählen pausiert die Musik, statt leiser zu werden.
+- `lastCmd` unterscheidet eigene Befehle von Pausen, die jemand direkt im Video auslöst.
+- Titel und Gültigkeit kommen von oEmbed, ohne Schlüssel. 401/403 wird als „Einbetten verboten“ behandelt.
+- **Premium** lässt sich nicht einbauen. Es zählt das im Browser angemeldete Konto; Drittanbieter-Cookies müssen erlaubt sein. Werbung lässt sich nicht sicher verhindern.
+- Der eingebettete Player braucht einen Referer. `Referrer-Policy` nicht auf `no-referrer` stellen. Die jetzige Einstellung sendet nur die Domain, nie den geheimen Link.
+
+### Suche
+
+YouTube Data API v3, Schlüssel in `YOUTUBE_API_KEY`. Google erlaubt standardmäßig **100 Suchen pro Tag** für alle Events zusammen, Neustart um Mitternacht kalifornischer Zeit (9 Uhr bei uns). Mehr gibt es nur auf Antrag mit Prüfung. Deshalb:
+
+- Keine Suche beim Tippen, nur auf Knopfdruck
+- Zwischenspeicher für 24 Stunden (geht beim Neustart verloren)
+- Höchstens 8 neue Suchen je Gerät in 10 Minuten
+- Limit nicht mit mehreren Schlüsseln oder Projekten umgehen
+
+Ohne Schlüssel oder bei erreichtem Limit erscheint ein Link zur YouTube-Suche. Links einfügen geht immer.
+
+## Mitzählen
+
+- Auswahl `voice`: `gruppe` (Standard), `mann`, `aufgedreht`, `geraet` (Sprachausgabe des Geräts). Es zählen nur Geräte, die gerade abspielen oder mithören.
+- Jede MP3 hat elf Abschnitte zu genau **1,5 Sekunden**, Reihenfolge **Null bis Zehn**, Sprechbeginn ohne Pause. Abspielen über Web Audio, genau zur vollen Sekunde.
+- Fehlt eine Aufnahme, spricht die Gerätestimme; fehlt auch eine deutsche Stimme, kommen Signaltöne.
+- Ton braucht vorher einen Fingertipp. `unlockVoice()` muss direkt im Klick laufen, vor jedem `await`.
+- Erzeugt mit Piper und den Modellen `de_DE-thorsten-high` und `de_DE-thorsten_emotional-medium`. „Partygruppe“ besteht aus sieben überlagerten Varianten mit leicht veränderter Tonhöhe.
+- Beim Zuschneiden nicht zu knapp schneiden: Sonst verschwindet das leise „Z“, und aus „Zehn“ wird „Sinn“.
+- Die Stimmen sind computererzeugt und wurden nur per Spracherkennung geprüft. Eine eigene Aufnahme wäre die natürlichste Lösung.
+
+## Aussehen
+
+- **Normal**: Petrol und Gelb; die Unterkante des Kopfbereichs sind Klangbalken, die sich nur bei laufender Musik bewegen.
+- **Silvester**: Nachthimmel, goldene Ziffern, Dächer mit Kirchturm. Das Feuerwerk wird Richtung null dichter (`heat`). „Prosit Neujahr JJJJ!“ erscheint nur, wenn der Countdown am 1. Jänner zwischen 0 und 1 Uhr endet, sonst „Es ist so weit!“.
+- Der Silvester-Schalter wirkt sofort für alle. Der Server setzt die Klasse schon im HTML, damit beim Laden nichts umspringt.
+- `.tv` ist die Vollbildansicht, `.here` bedeutet „dieses Gerät spielt ab“.
+- Reduzierte Bewegung (`prefers-reduced-motion`) wird berücksichtigt.
+
+## Sicherheit
+
+- Die Links sind der einzige Zugangsschutz. Wer den Admin-Link verliert, kommt nicht mehr in die Verwaltung (nur noch über `data/events.json` auf dem Server).
+- `view()` darf Gästen nie `adminToken`, `hostId` oder den Verlauf schicken.
+- Fremde Texte (Titel, Namen) immer mit `textContent` ausgeben, nie mit `innerHTML`.
+- Die Content-Security-Policy in `server.js` erlaubt nur eigene Dateien und YouTube. Keine Inline-Skripte oder `style`-Attribute im HTML; neue externe Quellen dort eintragen.
+- `CREATE_PASSWORD` setzen, sonst kann jeder Events anlegen.
+- Die App vertraut dem Header `X-Real-IP`. Port 3000 daher nicht direkt ins Internet stellen, sondern `HOST=127.0.0.1` hinter Nginx.
+
+## Stolpersteine aus der Entwicklung
+
+- `queue.map(row)` übergab den Index als zweiten Parameter, dadurch war nur der erste Titel löschbar. Richtig: `queue.map(i => row(i))`.
+- Die Schrift wird 7 Tage im Browser gespeichert. Bei einer neuen Schriftdatei **den Dateinamen ändern**, sonst werden Ziffern mit der alten Schrift falsch dargestellt.
+- Formularfelder mit Namen wie `name` oder `target` nur über `form.elements` ansprechen, weil sie eingebaute Eigenschaften überdecken.
+- Nginx braucht `proxy_buffering off`, sonst kommen Live-Daten verspätet oder gar nicht an.
+- Kopierknopf und aktiv gehaltener Bildschirm brauchen HTTPS.
+
+## Testen
+
+Syntax: `node --check server.js && node --check public/event.js && node --check public/look.js && node --check public/start.js`
+
+Lokal starten: `PORT=4000 DATA_DIR=/tmp/musik-test node server.js`
+
+Getestet wurde bisher mit Playwright und **simuliertem YouTube**, auch in iPad-Größe, aber nicht von der KI auf einem echten iPad oder mit echten Videos. Diese Testskripte liegen nicht im Repo. Für eigene Tests lassen sich `OEMBED_URL` und `YT_API_URL` auf einen lokalen Testserver umleiten und `https://www.youtube.com/iframe_api` im Browser durch eine Attrappe ersetzen.
+
+Nach Änderungen mindestens prüfen: Titel hinzufügen, überspringen und **jeden** Titel löschen; Countdown mit „1 Min.“ samt Zählen, Countdown-Song und Fortsetzung; Server-Neustart bei laufender Musik; Gast sieht keine Admin-Funktionen; Ansicht am Handy, Tablet und im Vollbild.
+
+## Was bisher gemacht wurde
+
+1. Grundversion: Events, zwei Links, Live-Playlist, Countdown, Countdown-Song, QR-Code
+2. Lautes Mitzählen von 10 bis 0, Anleitung für YouTube Premium
+3. Sekunden auch bei mehrtägigem Countdown
+4. Anpassung an iPad: ein Player, Vollbild, Bildschirm bleibt an, Hinweis zum Antippen
+5. YouTube-Suche mit Schutz vor dem Tageslimit
+6. Neues Design, Silvester-Look, Verlauf mit Zähler wie „(3x)“, Löschfehler behoben
+7. Abgeschnittene Ziffern behoben (alte Schrift im Browser-Speicher)
+8. Aufgenommene Zählstimmen, Startseite ohne Verweise auf Events, Veröffentlichung auf GitHub
+
+## Offen
+
+- **Benutzerkonten**: Admins sollen ihre Events nach der Anmeldung sehen (gewünscht, noch nicht begonnen)
+- Eigene Aufnahme fürs Mitzählen (angeboten)
+- Lizenz für den eigenen Code (noch nicht festgelegt)
+- Events werden nie automatisch gelöscht
+- Automatische Tests im Repo fehlen
