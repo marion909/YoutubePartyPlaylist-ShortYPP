@@ -6,17 +6,26 @@
   <p id="name"></p><div id="digits" role="timer"></div><p id="clocknote"></p>
 </div></header>
 <main class="create">
-  <div class="pitch"><h1>Eure Playlist, ein Countdown, ein Song auf die Sekunde.</h1>
-  <p>Alle Gäste wünschen sich Musik vom Handy aus. Wenn der Countdown bei null ist, startet euer Song, danach geht die Playlist weiter.</p></div>
-  <form id="create" class="form panel">
+  <div class="pitch"><h1>Eure Party-Playlist, auf Wunsch mit Countdown.</h1>
+  <p>Alle Gäste wünschen sich Musik vom Handy aus. Mit Countdown startet bei null euer Song auf die Sekunde, danach geht die Playlist weiter.</p></div>
+  <div id="guest" class="panel" hidden>
+    <h2>Leg dein Event an</h2>
+    <p>Dafür brauchst du ein Konto. Deine Gäste brauchen keines.</p>
+    <div class="row"><a class="button" href="/anmelden">Anmelden</a><a id="signup" class="button quiet" href="/anmelden#registrieren">Konto erstellen</a></div>
+  </div>
+  <form id="create" class="form panel" hidden>
+    <p><a href="/konto">Meine Events</a></p>
     <label>Name des Events<input name="name" required maxlength="80" placeholder="Silvester bei uns" autocomplete="off"></label>
+    <label class="switch"><span>Mit Countdown<small>Ohne Countdown ist es eine reine Playlist</small></span><input type="checkbox" role="switch" name="timed" checked></label>
+    <div id="timerfields" class="form">
     <label>Countdown endet am<input name="target" type="datetime-local" step="1" required></label>
     <label>Song zum Ende des Countdowns<input name="finale" inputmode="url" placeholder="YouTube-Link" autocomplete="off">
       <small>Kannst du auch später festlegen. Ein Link mit Startzeit (&amp;t=30) beginnt an dieser Stelle.</small></label>
+    </div>
     <label class="switch"><span>Silvester-Look<small>Nachthimmel und Feuerwerk für alle Gäste</small></span><input type="checkbox" role="switch" name="silvester"></label>
-    <label id="pw" hidden>Passwort zum Anlegen<input name="password" type="password" autocomplete="current-password"></label>
     <p class="error" role="alert" hidden></p>
     <button class="primary">Event anlegen</button>
   </form>
 </main>
-<script src="/look.js"></script><script src="/start.js"></script></body></html>
+<footer id="foot"></footer>
+<script src="/gemeinsam.js"></script><script src="/look.js"></script><script src="/start.js"></script></body></html>

@@ -41,10 +41,11 @@
   <section id="admin" hidden>
     <details id="share" class="panel" open><summary>Gäste einladen</summary>
       <div class="share"><div id="qr"></div>
-        <div><p>Wer diesen Link öffnet, sieht den Countdown und kann Titel hinzufügen.</p>
+        <div><p>Wer diesen Link öffnet, sieht, was läuft, und kann Titel hinzufügen.</p>
         <input id="userlink" readonly aria-label="Link für Gäste"><button id="copyuser" class="primary">Gäste-Link kopieren</button></div></div>
-      <p>Der Admin-Link steuert alles. Gib ihn nur an Leute, die mit auflegen dürfen, und speichere ihn gut: Ohne ihn kommst du nicht mehr in die Verwaltung.</p>
+      <p>Der Admin-Link steuert alles. Gib ihn nur an Leute, die mit auflegen dürfen. Gehört das Event zu deinem Konto, findest du ihn jederzeit unter „Meine Events“.</p>
       <button id="copyadmin" class="quiet">Admin-Link kopieren</button>
+      <button id="claim" class="quiet" hidden>Zu meinem Konto hinzufügen</button>
     </details>
     <details id="history" class="panel"><summary>Verlauf</summary>
       <p id="playsum" class="meta"></p><ul id="plays"></ul>
@@ -53,6 +54,8 @@
       <label class="switch"><span>Silvester-Look<small>Nachthimmel und Feuerwerk für alle Gäste. Gilt sofort.</small></span><input type="checkbox" role="switch" id="silvester"></label>
       <form id="setform" class="form">
         <label>Name des Events<input name="name" required maxlength="80"></label>
+        <label class="switch"><span>Mit Countdown</span><input type="checkbox" role="switch" name="timed"></label>
+        <div id="timerfields" class="form">
         <label>Countdown endet am<input name="target" type="datetime-local" step="1"></label>
         <div class="row" id="quick"><span>Oder ab jetzt:</span><button type="button" class="quiet" data-min="1">1 Min.</button><button type="button" class="quiet" data-min="5">5 Min.</button><button type="button" class="quiet" data-min="15">15 Min.</button><button type="button" class="quiet" data-min="60">1 Std.</button></div>
         <label>Song zum Ende des Countdowns<input name="finale" inputmode="url" placeholder="YouTube-Link" autocomplete="off"><small id="finaletitle"></small></label>
@@ -60,6 +63,7 @@
         <label>Stimme zum Mitzählen<select name="voice"><option value="gruppe">Partygruppe</option><option value="mann">Männerstimme</option><option value="aufgedreht">Aufgedrehte Stimme</option><option value="geraet">Stimme des Geräts</option></select></label>
         <div class="row"><button type="button" class="quiet" id="counttest">Zählen anhören</button><small id="countinfo" role="status"></small></div>
         <label class="check"><input type="checkbox" name="resume">Unterbrochenen Titel nach dem Countdown-Song weiterspielen</label>
+        </div>
         <label class="check"><input type="checkbox" name="repeat">Gespielte Titel wiederholen, wenn die Playlist leer ist</label>
         <p class="error" role="alert" hidden></p>
         <button class="primary">Einstellungen speichern</button>

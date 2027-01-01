@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anmelden – Musikcountdown</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<body class="start">
+<main class="account">
+  <p><a href="/">Zur Startseite</a></p>
+  <h1 id="title">Anmelden</h1>
+  <p id="intro" class="meta"></p>
+  <form id="form" class="form panel">
+    <label id="fEmail">E-Mail-Adresse<input name="email" type="email" maxlength="254" autocomplete="username"></label>
+    <label id="fPassword"><span id="pwLabel">Passwort</span><input name="password" type="password" maxlength="200" autocomplete="current-password"><small id="pwHint">Mindestens 10 Zeichen.</small></label>
+    <p class="error" role="alert" hidden></p>
+    <button class="primary">Anmelden</button>
+  </form>
+  <p id="done" role="status" class="panel" hidden></p>
+  <nav class="links">
+    <a href="#" data-view="">Anmelden</a>
+    <a href="#registrieren" data-view="registrieren">Konto erstellen</a>
+    <a href="#vergessen" data-view="vergessen">Passwort vergessen</a>
+  </nav>
+</main>
+<footer id="foot"></footer>
+<script src="/gemeinsam.js"></script><script src="/anmelden.js"></script></body></html>

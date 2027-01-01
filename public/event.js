@@ -87,10 +87,13 @@ function render() {
     loadPlays();
     $('full').hidden = false;
     const f = $('setform').elements;
+    $('claim').hidden = !(loggedIn && S.owned === false);
     const key = JSON.stringify([S.name, S.target, S.finale, S.resume, S.repeat, S.count, S.voice]);
     if (key !== formKey) { // Eingaben nur überschreiben, wenn sich die Einstellungen geändert haben
       formKey = key;
       f.name.value = S.name;
+      f.timed.checked = !!S.target;
+      $('timerfields').hidden = !S.target;
       f.target.value = S.target ? local(S.target) : '';
       f.finale.value = S.finale ? `https://www.youtube.com/watch?v=${S.finale.videoId}${S.finale.start ? '&t=' + S.finale.start : ''}` : '';
       $('finaletitle').textContent = S.finale ? S.finale.title : 'Noch kein Song festgelegt.';
@@ -162,11 +165,12 @@ function tick() {
   const running = ms !== null && !S.fired && ms > 0;
   const sec = running ? Math.ceil(ms / 1000) : 0;
   const year = S.silvester ? Look.newYear(S.target) : null;
-  const v = running ? Look.digits(sec) : { html: !S.target ? 'Kein Countdown' : year ? `Prosit Neujahr ${year}!` : 'Es ist so weit!', units: 0 };
+  $('clock').classList.toggle('plain', !S.target); // ohne Countdown nur ein schlanker Kopf
+  const v = running ? Look.digits(sec) : { html: !S.target ? '' : year ? `Prosit Neujahr ${year}!` : 'Es ist so weit!', units: 0 };
   if (v.html !== shown) { shown = v.html; box.innerHTML = v.html; box.className = 'u' + v.units; }
   look.heat(ms);
   const when = S.target ? new Date(S.target).toLocaleString('de-AT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + ' Uhr' : '';
-  const note = !S.target ? (isAdmin ? 'Leg in den Einstellungen eine Uhrzeit fest.' : '')
+  const note = !S.target ? ''
     : (running && year ? `bis ${year}` : when) + (isAdmin && !S.finale ? '. Es ist noch kein Countdown-Song festgelegt.' : '');
   if ($('clocknote').textContent !== note) $('clocknote').textContent = note;
   document.querySelector('.fuse').style.transform = `scaleX(${running && ms < 60000 ? 1 - ms / 60000 : 0})`;
@@ -495,7 +499,10 @@ for (const e of ['fullscreenchange', 'webkitfullscreenchange']) {
   document.addEventListener(e, () => { if (!document.fullscreenElement && !document.webkitFullscreenElement) leaveFull(); });
 }
 
+let loggedIn = false;
 if (isAdmin) {
+  fetch('/api/account/me').then(r => r.json()).then(j => { loggedIn = !!j.user; if (S) render(); }).catch(() => {});
+  act('claim', () => api('claim'));
   const copy = (id, get) => { $(id).onclick = async () => {
     const old = $(id).textContent;
     try { await navigator.clipboard.writeText(get()); $(id).textContent = 'Link kopiert'; setTimeout(() => { $(id).textContent = old; }, 2000); }
@@ -514,10 +521,14 @@ if (isAdmin) {
     err.hidden = true; savebtn.disabled = true;
     const el = f.elements;
     try {
-      const t = target ?? (el.target.value ? new Date(el.target.value).getTime() : null);
+      const timed = target !== undefined || el.timed.checked; // die Schnellwahl schaltet den Countdown ein
+      if (timed && target === undefined && !el.target.value) throw new Error('Wähl eine Uhrzeit für den Countdown.');
+      const t = timed ? target ?? new Date(el.target.value).getTime() : null;
       // Unveränderte Zeit nicht neu setzen (das Feld kennt keine Millisekunden)
-      const same = S.target && target === undefined && el.target.value === local(S.target);
-      const data = { name: el.name.value, finale: el.finale.value, resume: el.resume.checked, repeat: el.repeat.checked, count: el.count.checked, voice: el.voice.value };
+      const same = timed && S.target && target === undefined && el.target.value === local(S.target);
+      const data = { name: el.name.value, repeat: el.repeat.checked };
+      // Ausgeblendete Countdown-Felder bleiben, wie sie sind
+      if (timed) Object.assign(data, { finale: el.finale.value, resume: el.resume.checked, count: el.count.checked, voice: el.voice.value });
       if (!same) data.target = t;
       await api('settings', data);
       savebtn.textContent = 'Einstellungen gespeichert';
@@ -526,6 +537,10 @@ if (isAdmin) {
     savebtn.disabled = false;
   }
   f.onsubmit = e => { e.preventDefault(); saveSettings(); };
+  f.elements.timed.onchange = e => {
+    $('timerfields').hidden = !e.target.checked;
+    if (e.target.checked && !f.elements.target.value) { const d = new Date(now()); d.setHours(24, 0, 0, 0); f.elements.target.value = local(d.getTime()); }
+  };
   $('quick').onclick = e => { const m = e.target.dataset.min; if (m) saveSettings(Math.round(now() + m * 60000)); };
   $('counttest').onclick = async () => {
     unlockVoice();

@@ -4,33 +4,40 @@ Wissensstand für KI-Assistenten und Entwickler. Bedienung und Installation steh
 
 ## Worum es geht
 
-Web-App für Partys. Ein Admin legt ein Event mit Countdown an. Gäste öffnen einen Link, sehen den Countdown und füllen gemeinsam eine YouTube-Playlist. Bei null unterbricht ein festgelegter Song die Playlist, danach geht sie weiter.
+Web-App für Partys. Ein Veranstalter mit Konto legt ein Event an. Gäste öffnen einen Link und füllen gemeinsam eine YouTube-Playlist, ohne Anmeldung. Der Countdown ist freiwillig: Bei null unterbricht ein festgelegter Song die Playlist, danach geht sie weiter.
 
 Ursprüngliche Anforderungen:
 
-- Pro Event ein Admin-Link und ein Gäste-Link, ohne Anmeldung
+- Pro Event ein Admin-Link und ein Gäste-Link, die ohne Anmeldung funktionieren; ein Konto braucht nur, wer Events anlegt
 - Einstellbarer Countdown, danach der voreingestellte YouTube-Song
 - Alle können laufend Titel hinzufügen; der Admin kann überspringen und löschen
 - Betrieb auf eigenem Server mit aaPanel, Wiedergabe auch auf einem 10-Zoll-iPad
 
 ## Feste Vorgaben
 
-1. **Die Startseite `/` darf nie auf ein bestehendes Event verweisen**, auch nicht über Listen im Browser-Speicher. `start.js` löscht dafür den alten `localStorage`-Eintrag `events`. Zugang zu Events soll später über Benutzerkonten kommen.
+1. **Die Startseite `/` darf nie auf ein bestehendes Event verweisen**, auch nicht über Listen im Browser-Speicher. `start.js` löscht dafür den alten `localStorage`-Eintrag `events`. Die eigenen Events stehen nur unter `/konto`, nach der Anmeldung.
 2. Der Verlauf ist nur für Admins sichtbar.
 3. Oberfläche, Fehlermeldungen und Kommentare sind deutsch, per Du, mit österreichischem Datumsformat (`de-AT`, „Jänner“).
 4. Das Repo ist öffentlich: keine Schlüssel, Passwörter, Domains, Event-Links oder Event-Daten einchecken. `data/` und `.env` stehen in `.gitignore`.
 
 ## Technik
 
-- Node.js ab 18, **keine npm-Abhängigkeiten**, kein Build-Schritt, kein Framework
+- Node.js ab 20, **einzige npm-Abhängigkeit ist `nodemailer`**, kein Build-Schritt, kein Framework
 - Live-Daten über Server-Sent Events (SSE), Befehle über `POST` mit JSON
-- Speicherung in `data/events.json` (atomar über `.tmp` und Umbenennen)
+- Speicherung als `data/events/<id>.json` und `data/users.json` (atomar über `.tmp` und Umbenennen, 300 ms verzögert). Keine gemeinsame Datei für alle Events: Das Schreiben würde die Countdown-Schleife bremsen.
 - Genau **ein** Prozess: Der Zustand liegt im Arbeitsspeicher, PM2-Cluster geht nicht
 - Dateien aus `public/` werden beim Start in den Speicher geladen. **Nach jeder Änderung neu starten.**
 
 | Datei | Inhalt |
 |---|---|
-| `server.js` | Speicher, YouTube-Abfragen, Suche, Ablaufsteuerung, SSE, API, HTTP |
+| `server.js` | YouTube-Abfragen, Suche, Ablaufsteuerung, SSE, API, HTTP |
+| `lib/store.js` | Laden, Speichern, Umzug von der alten `events.json` |
+| `lib/accounts.js` | Konten, Passwörter, Sitzungen, Mail-Links, Begrenzungen |
+| `lib/mail.js` | SMTP über `nodemailer`, mit `MAIL_DEV=1` nur Log |
+| `lib/util.js` | `Fail`, `rnd`, `text`, `limiter` |
+| `public/anmelden.*` | Anmelden, Registrieren, Bestätigen, neues Passwort |
+| `public/konto.*` | „Meine Events“, Passwort ändern, Konto löschen |
+| `public/gemeinsam.js` | Anfragen und Seitenfuß für Start- und Konto-Seiten |
 | `public/start.html`, `start.js` | Startseite: Event anlegen mit Live-Vorschau |
 | `public/event.html`, `event.js` | Event-Seite für Admin **und** Gäste (Rolle ergibt sich aus der URL) |
 | `public/look.js` | Countdown-Ziffern, Klangbalken, Silvesterhimmel, Feuerwerk |
@@ -46,12 +53,15 @@ Ursprüngliche Anforderungen:
 |---|---|
 | `GET /` | Startseite |
 | `GET /admin/<adminToken>`, `GET /e/<userToken>` | Event-Seite |
-| `GET /api/config` | Ist ein Passwort zum Anlegen nötig? |
+| `GET /anmelden`, `GET /konto` | Konto-Seiten |
+| `GET /api/config` | Registrierung offen? Links zu Impressum und Datenschutz |
+| `GET /api/account/me`, `GET /api/account/events` | Wer ist angemeldet, welche Events gehören dazu |
+| `POST /api/account/<aktion>` | `register, verify, login, logout, forgot, reset, password, delete` |
 | `GET /api/stream/<token>` | SSE: schickt bei jeder Änderung den ganzen Zustand (`view()`) |
-| `POST /api/events` | Event anlegen |
+| `POST /api/events` | Event anlegen (nur angemeldet) |
 | `POST /api/<token>/<aktion>` | Aktion ausführen |
 
-Aktionen für alle: `add`, `search`. Nur Admin: `skip`, `remove`, `pause`, `settings`, `plays` (Verlauf), `delete` sowie vom Abspielgerät `host`, `progress`, `ended`. Neue Aktionen kommen in `userActions` oder `adminActions`; die Rechteprüfung ergibt sich daraus.
+Aktionen für alle: `add`, `search`. Nur Admin: `skip`, `remove`, `pause`, `settings`, `plays` (Verlauf), `claim` (herrenloses Event dem angemeldeten Konto zuordnen), `delete` sowie vom Abspielgerät `host`, `progress`, `ended`. Neue Aktionen kommen in `userActions` oder `adminActions`; die Rechteprüfung ergibt sich daraus.
 
 `settings` nimmt auch einzelne Felder an. Neue Einstellungen brauchen: Übernahme in `settings`, Ausgabe in `view()` mit Standardwert für alte Events, Feld in `event.html`, `formKey` und `saveSettings` in `event.js`.
 
@@ -59,7 +69,7 @@ Fehler mit `throw new Fail(status, 'Text')` melden. `{ fallback: true }` blendet
 
 ### Event-Objekt
 
-`id, adminToken, userToken, created, name, target` (Zeitstempel in ms), `fired` (Countdown ausgelöst), `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
+`id, owner` (Konto-ID, fehlt bei alten Events), `adminToken, userToken, created, name, target` (Zeitstempel in ms oder `null` ohne Countdown), `fired` (Countdown ausgelöst), `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
 
 - `current`: `{ playId, kind: 'song'|'finale', item, pos, at, playing, paused, logged }`. `playId` ist bei jedem Start neu und schützt vor doppelten oder verspäteten Meldungen.
 - `history`: gespielte Titel **für die Wiederholung**; wird geleert, sobald sie zurück in die Playlist wandern.
@@ -88,6 +98,8 @@ Fehler mit `throw new Fail(status, 'Text')` melden. `{ fallback: true }` blendet
 
 YouTube Data API v3, Schlüssel in `YOUTUBE_API_KEY`. Google erlaubt standardmäßig **100 Suchen pro Tag** für alle Events zusammen, Neustart um Mitternacht kalifornischer Zeit (9 Uhr bei uns). Mehr gibt es nur auf Antrag mit Prüfung. Deshalb:
 
+- Höchstens 25 neue Suchen je Konto und Tag (`SEARCH_PER_DAY`)
+
 - Keine Suche beim Tippen, nur auf Knopfdruck
 - Zwischenspeicher für 24 Stunden (geht beim Neustart verloren)
 - Höchstens 8 neue Suchen je Gerät in 10 Minuten
@@ -115,11 +127,18 @@ Ohne Schlüssel oder bei erreichtem Limit erscheint ein Link zur YouTube-Suche. 
 
 ## Sicherheit
 
-- Die Links sind der einzige Zugangsschutz. Wer den Admin-Link verliert, kommt nicht mehr in die Verwaltung (nur noch über `data/events.json` auf dem Server).
+- Für die Bedienung eines Events zählen nur die Links, absichtlich ohne Anmeldung. Das Konto dient zum Anlegen und Wiederfinden.
+- Die Route `/api/account/…` muss **vor** der allgemeinen Regel `/api/<token>/<aktion>` stehen.
+- Passwörter mit `scrypt`, nie `scryptSync` (hält den Countdown an). Sitzungen und Mail-Codes werden nur als Hash gespeichert.
+- Links in Mails nur aus `BASE_URL` bauen, nie aus dem `Host`-Header. Der Code steht hinter `#`.
+- Ein Konto entsteht erst beim Bestätigen, und dabei wird das Passwort abgefragt. Sonst könnte jemand ein Konto auf eine fremde Adresse vorbereiten.
+- Registrieren und „Passwort vergessen“ antworten immer gleich, egal ob es die Adresse gibt.
+- POST nimmt nur JSON an; zusammen mit `SameSite=Lax` schützt das vor fremden Formularen.
+- `view()` darf `owner` nie ausgeben (Admins sehen nur `owned: true/false`).
 - `view()` darf Gästen nie `adminToken`, `hostId` oder den Verlauf schicken.
 - Fremde Texte (Titel, Namen) immer mit `textContent` ausgeben, nie mit `innerHTML`.
 - Die Content-Security-Policy in `server.js` erlaubt nur eigene Dateien und YouTube. Keine Inline-Skripte oder `style`-Attribute im HTML; neue externe Quellen dort eintragen.
-- `CREATE_PASSWORD` setzen, sonst kann jeder Events anlegen.
+- Die Registrierung ist offen; `REGISTRATION=off` ist der Notschalter.
 - Die App vertraut dem Header `X-Real-IP`. Port 3000 daher nicht direkt ins Internet stellen, sondern `HOST=127.0.0.1` hinter Nginx.
 
 ## Stolpersteine aus der Entwicklung
@@ -132,11 +151,11 @@ Ohne Schlüssel oder bei erreichtem Limit erscheint ein Link zur YouTube-Suche. 
 
 ## Testen
 
-Syntax: `node --check server.js && node --check public/event.js && node --check public/look.js && node --check public/start.js`
+`npm test` startet den echten Server mit simuliertem YouTube und prüft Konten, Rechte, Umzug und Neustart.
 
-Lokal starten: `PORT=4000 DATA_DIR=/tmp/musik-test node server.js`
+Lokal starten: `PORT=4000 DATA_DIR=/tmp/musik-test MAIL_DEV=1 node server.js` (Bestätigungs-Links stehen im Log)
 
-Getestet wurde bisher mit Playwright und **simuliertem YouTube**, auch in iPad-Größe, aber nicht von der KI auf einem echten iPad oder mit echten Videos. Diese Testskripte liegen nicht im Repo. Für eigene Tests lassen sich `OEMBED_URL` und `YT_API_URL` auf einen lokalen Testserver umleiten und `https://www.youtube.com/iframe_api` im Browser durch eine Attrappe ersetzen.
+Die Oberfläche wurde mit Playwright und **simuliertem YouTube** geprüft, auch in iPad-Größe, aber nicht von der KI auf einem echten iPad oder mit echten Videos. Diese Testskripte liegen nicht im Repo. Für eigene Tests lassen sich `OEMBED_URL` und `YT_API_URL` auf einen lokalen Testserver umleiten und `https://www.youtube.com/iframe_api` im Browser durch eine Attrappe ersetzen.
 
 Nach Änderungen mindestens prüfen: Titel hinzufügen, überspringen und **jeden** Titel löschen; Countdown mit „1 Min.“ samt Zählen, Countdown-Song und Fortsetzung; Server-Neustart bei laufender Musik; Gast sieht keine Admin-Funktionen; Ansicht am Handy, Tablet und im Vollbild.
 
@@ -150,11 +169,13 @@ Nach Änderungen mindestens prüfen: Titel hinzufügen, überspringen und **jede
 6. Neues Design, Silvester-Look, Verlauf mit Zähler wie „(3x)“, Löschfehler behoben
 7. Abgeschnittene Ziffern behoben (alte Schrift im Browser-Speicher)
 8. Aufgenommene Zählstimmen, Startseite ohne Verweise auf Events, Veröffentlichung auf GitHub
+9. Veranstalter-Konten mit E-Mail, „Meine Events“, Countdown freiwillig, erste automatische Tests
 
 ## Offen
 
-- **Benutzerkonten**: Admins sollen ihre Events nach der Anmeldung sehen (gewünscht, noch nicht begonnen)
+- Echter Mailversand ist noch nicht geprüft
+- E-Mail-Adresse eines Kontos lässt sich nicht ändern; keine Verwaltung für den Betreiber
 - Eigene Aufnahme fürs Mitzählen (angeboten)
 - Lizenz für den eigenen Code (noch nicht festgelegt)
 - Events werden nie automatisch gelöscht
-- Automatische Tests im Repo fehlen
+- Automatische Tests für die Oberfläche fehlen

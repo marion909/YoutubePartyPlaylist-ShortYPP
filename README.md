@@ -1,11 +1,11 @@
 # Musikcountdown
 
-Gemeinsame YouTube-Playlist mit Countdown. Braucht nur Node.js ab Version 18, keine Datenbank und kein `npm install`.
+Gemeinsame YouTube-Playlist, auf Wunsch mit Countdown. Wer ein Event anlegt, braucht ein Konto; Gäste brauchen keines. Braucht Node.js ab Version 20 und einen SMTP-Zugang für Mails, aber keine Datenbank.
 
 ## Auf aaPanel einrichten
 
-1. Paket entpacken, zum Beispiel nach `/www/wwwroot/musikcountdown`.
-2. **Website > Node project > Add Node project**: Ordner auswählen, Startbefehl `npm start` (oder Datei `server.js`), Port `3000`, Node 18 oder neuer.
+1. Paket entpacken, zum Beispiel nach `/www/wwwroot/musikcountdown`, und dort `npm install --omit=dev` ausführen.
+2. **Website > Node project > Add Node project**: Ordner auswählen, Startbefehl `npm start` (oder Datei `server.js`), Port `3000`, Node 20 oder neuer.
 3. Domain eintragen und SSL aktivieren. Ohne HTTPS funktionieren Kopierknopf und Vollbild nicht überall.
 4. In der Nginx-Konfiguration der Seite muss der Proxy-Block so aussehen:
 
@@ -24,6 +24,16 @@ location / {
 
 Falls aaPanel eigene `location`-Regeln für `.js` und `.css` angelegt hat und die Seite ohne Gestaltung erscheint, diese Regeln entfernen.
 
+## Konten und Mailversand einrichten
+
+1. `.env.example` als `.env` kopieren.
+2. `BASE_URL` auf die öffentliche HTTPS-Adresse setzen. Daraus entstehen die Links in den Mails.
+3. `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` und `MAIL_FROM` vom Mailanbieter eintragen. Für die Absenderdomain SPF und DKIM einrichten, sonst landen die Mails im Spam.
+4. `IMPRINT_URL` und `PRIVACY_URL` eintragen. Die App speichert E-Mail-Adressen, dafür brauchst du eine Datenschutzerklärung.
+5. Neu starten und selbst ein Konto anlegen.
+
+Die Registrierung ist offen für alle. Mit `REGISTRATION=off` nimmst du keine neuen Konten mehr an; bestehende funktionieren weiter. Ohne `SMTP_HOST` und `BASE_URL` kann sich niemand registrieren.
+
 ## Suche einrichten
 
 Ohne Schlüssel können Gäste Links einfügen; bei einer Suche öffnet sich ersatzweise ein Link zu YouTube. Für die Suche direkt in der App:
@@ -31,15 +41,15 @@ Ohne Schlüssel können Gäste Links einfügen; bei einer Suche öffnet sich ers
 1. Auf https://console.cloud.google.com ein Projekt anlegen.
 2. Unter **APIs & Dienste > Bibliothek** die **YouTube Data API v3** aktivieren.
 3. Unter **APIs & Dienste > Anmeldedaten** einen **API-Schlüssel** erstellen und ihn auf die YouTube Data API v3 und die IP-Adresse des Servers beschränken.
-4. `.env.example` als `.env` kopieren, den Schlüssel bei `YOUTUBE_API_KEY=` eintragen und das Node-Projekt neu starten.
+4. Den Schlüssel in `.env` bei `YOUTUBE_API_KEY=` eintragen und das Node-Projekt neu starten.
 
-Google erlaubt 100 Suchen pro Tag, für alle Events zusammen. Der Zähler springt um 9 Uhr früh (Mitternacht in Kalifornien) zurück. Gleiche Suchen zählen innerhalb von 24 Stunden nur einmal, pro Gerät sind 8 neue Suchen in 10 Minuten möglich. Links einfügen geht immer.
+Google erlaubt 100 Suchen pro Tag, für alle Events zusammen. Der Zähler springt um 9 Uhr früh (Mitternacht in Kalifornien) zurück. Gleiche Suchen zählen innerhalb von 24 Stunden nur einmal, pro Gerät sind 8 neue Suchen in 10 Minuten möglich und je Konto 25 am Tag (`SEARCH_PER_DAY`). Links einfügen geht immer.
 
 ### Alternative mit PM2
 
 ```bash
 cd /www/wwwroot/musikcountdown
-CREATE_PASSWORD='dein-passwort' HOST=127.0.0.1 pm2 start server.js --name musikcountdown
+HOST=127.0.0.1 pm2 start server.js --name musikcountdown
 pm2 save
 ```
 
@@ -53,10 +63,16 @@ Entweder in aaPanel setzen oder in die Datei `.env` schreiben.
 |---|---|---|
 | `PORT` | Port | `3000` |
 | `HOST` | Adresse; hinter Nginx am besten `127.0.0.1` | `0.0.0.0` |
-| `CREATE_PASSWORD` | Passwort zum Anlegen von Events. Ohne Angabe kann jeder Events anlegen. | leer |
+| `BASE_URL` | Öffentliche Adresse für die Links in den Mails; bei `https` gilt das Sitzungs-Cookie nur verschlüsselt | leer |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Mailversand | Port `587` |
+| `REGISTRATION` | `off` sperrt neue Konten | offen |
+| `MAX_EVENTS` | Events je Konto | `20` |
+| `SEARCH_PER_DAY` | Neue Suchen je Konto und Tag | `25` |
+| `IMPRINT_URL`, `PRIVACY_URL` | Links im Seitenfuß | leer |
+| `MAIL_DEV` | `1` schreibt Mails nur ins Log, nur zum Testen | aus |
 | `YOUTUBE_API_KEY` | Schlüssel für die Suche | leer |
 | `REGION` | Land für die Suche | `AT` |
-| `DATA_DIR` | Speicherort der Events | `./data` |
+| `DATA_DIR` | Speicherort von Events und Konten | `./data` |
 
 ## Am Abend selbst
 
@@ -79,6 +95,8 @@ Der Countdown-Song wird in der letzten Minute stumm vorgeladen, damit er bei nul
 
 ## Aktualisieren
 
-Dateien ersetzen, den Ordner `data` und die Datei `.env` behalten, Node-Projekt neu starten.
+Dateien ersetzen, den Ordner `data` und die Datei `.env` behalten, `npm install --omit=dev`, Node-Projekt neu starten. Zur Datensicherung genügt der Ordner `data`.
+
+**Von der Version ohne Konten:** Vorher `data` sichern und Node 20 oder neuer einstellen. Beim ersten Start wandern die Events aus `data/events.json` nach `data/events/`, die alte Datei bleibt als `events.json.bak`. Alte Links funktionieren weiter. Wer ein altes Event seinem Konto zuordnen will, meldet sich an, öffnet den Admin-Link und tippt unter „Gäste einladen“ auf „Zu meinem Konto hinzufügen“. `CREATE_PASSWORD` wird nicht mehr verwendet.
 
 Lizenzen: QR-Code-Bibliothek von Kazuhiko Arase (MIT), Schrift Bricolage Grotesque (SIL OFL 1.1). Die Zählstimmen wurden mit Piper und der Stimme Thorsten erzeugt (Datensatz CC0).

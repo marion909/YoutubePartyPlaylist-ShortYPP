@@ -1,9 +1,10 @@
 'use strict';
-// Musikcountdown – Server ohne externe Abhängigkeiten (Node.js 18 oder neuer)
+// Musikcountdown – Server (Node.js 20 oder neuer, einzige Abhängigkeit: nodemailer für Mails)
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { Fail, rnd, text } = require('./lib/util');
 
 // Einstellungen aus der Datei .env (echte Umgebungsvariablen haben Vorrang)
 try {
@@ -16,17 +17,19 @@ try {
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const CREATE_PASSWORD = process.env.CREATE_PASSWORD || '';
+const BASE_URL = (process.env.BASE_URL || (process.env.MAIL_DEV === '1' ? `http://localhost:${PORT}` : '')).replace(/\/+$/, '');
+const MAX_EVENTS = Number(process.env.MAX_EVENTS) || 20;          // je Konto
+const SEARCH_PER_DAY = Number(process.env.SEARCH_PER_DAY) || 25;  // neue Suchen je Konto und Tag
+const webUrl = v => /^https?:\/\//i.test(v || '') ? v : '';
 const OEMBED = process.env.OEMBED_URL || 'https://www.youtube.com/oembed';
 const YT_KEY = process.env.YOUTUBE_API_KEY || '';
 const YT_API = process.env.YT_API_URL || 'https://www.googleapis.com/youtube/v3';
 const REGION = process.env.REGION || 'AT';
 const MAX_QUEUE = 300;
-const DATA_FILE = path.join(DATA_DIR, 'events.json');
 const PUBLIC = path.join(__dirname, 'public');
 
 /* ---------- Speicher ---------- */
-fs.mkdirSync(DATA_DIR, { recursive: true });
+const store = require('./lib/store')(DATA_DIR);
 // Verlauf: pro Video ein Eintrag mit Anzahl und letzter Spielzeit
 function logPlay(ev, item, time = Date.now()) {
   const at = ev.plays.findIndex(p => p.videoId === item.videoId);
@@ -49,37 +52,36 @@ function register(ev) {
   tokens.set(ev.userToken, { ev, admin: false });
   live.set(ev.id, { clients: new Set(), hostId: null, hostSeen: 0, online: false });
 }
-if (fs.existsSync(DATA_FILE)) {
-  // Bei kaputter Datei bewusst abbrechen, statt sie später leer zu überschreiben
-  for (const ev of JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))) register(ev);
-}
-function writeNow() {
-  const tmp = DATA_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify([...events.values()]), { mode: 0o600 });
-  fs.renameSync(tmp, DATA_FILE);
-}
-let saveTimer = null;
-function save() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    try { writeNow(); } catch (e) { console.error('Speichern fehlgeschlagen:', e.message); }
-  }, 300);
-}
+for (const ev of store.loadEvents().sort((a, b) => a.created - b.created)) register(ev);
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => { try { writeNow(); } finally { process.exit(0); } });
+  process.on(sig, () => { try { store.flush(); } finally { process.exit(0); } });
+}
+const ownedBy = userId => [...events.values()].filter(ev => ev.owner === userId);
+function dropEvent(ev) {
+  const l = live.get(ev.id);
+  for (const c of l.clients) { c.res.write('event: gone\ndata: {}\n\n'); c.res.end(); }
+  tokens.delete(ev.adminToken); tokens.delete(ev.userToken);
+  live.delete(ev.id); events.delete(ev.id);
+  store.removeEvent(ev.id);
 }
 
+/* ---------- Konten ---------- */
+const mail = require('./lib/mail')(process.env);
+if (!mail || !BASE_URL) console.warn('Achtung: Ohne SMTP_HOST und BASE_URL kann sich niemand registrieren oder das Passwort zurücksetzen.');
+if (process.env.CREATE_PASSWORD) console.warn('Achtung: CREATE_PASSWORD wird nicht mehr verwendet. Neue Konten sperrst du mit REGISTRATION=off.');
+const accounts = require('./lib/accounts')({
+  store, mail: BASE_URL ? mail : null, baseUrl: BASE_URL,
+  open: process.env.REGISTRATION !== 'off',
+  onDelete: userId => ownedBy(userId).forEach(dropEvent),
+});
+
 /* ---------- Hilfen ---------- */
-class Fail extends Error { constructor(status, msg, extra) { super(msg); this.status = status; this.extra = extra; } }
-const rnd = n => crypto.randomBytes(n).toString('base64url');
 function shortToken(len = 10) {
   const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
   let s = '';
   while (s.length < len) s += abc[crypto.randomInt(abc.length)];
   return s;
 }
-const text = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
 
 function parseYouTube(raw) {
   let s = String(raw || '').trim();
@@ -213,13 +215,15 @@ function view(ev, admin) {
     finale: ev.finale, resume: ev.resume, repeat: ev.repeat, count: ev.count !== false, voice: ev.voice || 'gruppe', silvester: !!ev.silvester, current: ev.current, queue: ev.queue,
     interrupted: ev.interrupted, online: l.online, search: !!YT_KEY, userToken: ev.userToken,
   };
-  if (admin) { s.hostId = l.hostId; s.playsRev = ev.playsRev || 0; }
+  if (admin) { s.hostId = l.hostId; s.playsRev = ev.playsRev || 0; s.owned = !!ev.owner; } // wem es gehört, erfährt niemand
   return s;
 }
 function push(ev) {
   for (const c of live.get(ev.id).clients) c.res.write(`data: ${JSON.stringify(view(ev, c.admin))}\n\n`);
 }
-function changed(ev) { save(); push(ev); }
+// Während eine Anfrage wartet, kann das Event gelöscht werden. Dann darf nichts mehr gespeichert werden.
+function alive(ev) { if (events.get(ev.id) !== ev) throw new Fail(404, 'Dieses Event gibt es nicht mehr.'); }
+function changed(ev) { alive(ev); store.saveEvent(ev); push(ev); }
 
 setInterval(() => {
   const now = Date.now();
@@ -248,16 +252,15 @@ const linkOf = f => f ? `https://www.youtube.com/watch?v=${f.videoId}${f.start ?
 
 const createHits = new Map();
 setInterval(() => { createHits.clear(); searchHits.clear(); }, 3600e3).unref();
+const dailySearches = require('./lib/util').limiter(SEARCH_PER_DAY, 86400e3);
 
-async function createEvent(b, ip) {
-  if (CREATE_PASSWORD) {
-    const h = x => crypto.createHash('sha256').update(String(x ?? '')).digest();
-    if (!crypto.timingSafeEqual(h(b.password), h(CREATE_PASSWORD))) {
-      const bad = (createHits.get('pw' + ip) || 0) + 1;
-      createHits.set('pw' + ip, bad);
-      throw new Fail(bad > 20 ? 429 : 403, bad > 20 ? 'Zu viele Versuche. Probier es später noch einmal.' : 'Das Passwort zum Anlegen stimmt nicht.');
-    }
-  }
+const checkRoom = userId => {
+  if (ownedBy(userId).length >= MAX_EVENTS) throw new Fail(400, `Du hast schon ${MAX_EVENTS} Events. Lösch zuerst eines unter „Meine Events“.`);
+};
+
+async function createEvent(b, ip, sid) {
+  const user = accounts.get(sid);
+  if (!user) throw new Fail(401, 'Melde dich an, um ein Event anzulegen.');
   const n = (createHits.get(ip) || 0) + 1;
   createHits.set(ip, n);
   if (n > 30) throw new Fail(429, 'Zu viele Events in kurzer Zeit. Probier es in einer Stunde noch einmal.');
@@ -266,12 +269,14 @@ async function createEvent(b, ip) {
   const target = parseTarget(b.target);
   if (target && target < Date.now()) throw new Fail(400, 'Der Countdown muss in der Zukunft enden.');
   const finale = text(b.finale, 500) ? await lookup(b.finale) : null;
+  if (!accounts.get(sid)) throw new Fail(401, 'Melde dich an, um ein Event anzulegen.'); // Konto inzwischen gelöscht?
+  checkRoom(user.id); // erst jetzt, damit gleichzeitige Anfragen die Grenze nicht umgehen
   const ev = {
-    id: rnd(9), adminToken: rnd(18), userToken: shortToken(), created: Date.now(), name, target, fired: false,
+    id: rnd(9), owner: user.id, adminToken: rnd(18), userToken: shortToken(), created: Date.now(), name, target, fired: false,
     finale, silvester: !!b.silvester, resume: true, repeat: true, current: null, interrupted: null, queue: [], history: [],
   };
   register(ev);
-  save();
+  store.saveEvent(ev);
   return { adminToken: ev.adminToken, userToken: ev.userToken };
 }
 
@@ -290,6 +295,8 @@ const userActions = {
       const key = ev.id + text(b.device, 40) + ctx.ip;
       const times = (searchHits.get(key) || []).filter(t => now - t < 10 * 60e3);
       if (times.length >= 8) throw new Fail(429, 'Du hast viel gesucht. Warte ein paar Minuten oder such direkt auf YouTube.', { fallback: true });
+      // Das Tageslimit von Google gilt für alle; kein Konto soll es allein verbrauchen
+      if (!dailySearches.take(ev.owner || ev.id)) throw new Fail(429, 'Für heute ist das Suchlimit erreicht. Such direkt auf YouTube und füg den Link hier ein.', { fallback: true });
       times.push(now); searchHits.set(key, times);
       hit = { t: now, result: searchYouTube(q) };
       searches.delete(q); searches.set(q, hit);
@@ -383,7 +390,7 @@ const adminActions = {
       if (drift > 2 || playing !== cur.playing) tell = true;
       if (playing && !cur.logged) { cur.logged = true; logPlay(ev, cur.item); tell = true; }
       cur.pos = Math.max(0, b.pos); cur.at = Date.now(); cur.playing = playing;
-      save();
+      store.saveEvent(ev);
     }
     if (tell) push(ev);
   },
@@ -393,13 +400,14 @@ const adminActions = {
     finish(ev, !b.failed);
     changed(ev);
   },
-  delete(ev) {
-    const l = live.get(ev.id);
-    for (const c of l.clients) { c.res.write('event: gone\ndata: {}\n\n'); c.res.end(); }
-    tokens.delete(ev.adminToken); tokens.delete(ev.userToken);
-    live.delete(ev.id); events.delete(ev.id);
-    save();
+  claim(ev, b, ctx) { // altes Event ohne Konto übernehmen
+    if (!ctx.user) throw new Fail(401, 'Melde dich zuerst an.');
+    if (ev.owner) throw new Fail(409, 'Dieses Event gehört schon zu einem Konto.');
+    checkRoom(ctx.user.id);
+    ev.owner = ctx.user.id;
+    changed(ev);
   },
+  delete(ev) { dropEvent(ev); },
 };
 
 /* ---------- HTTP ---------- */
@@ -433,13 +441,41 @@ async function body(req) {
   return b;
 }
 
+/* ---------- Konto-API ---------- */
+const sessionId = req => (req.headers.cookie || '').match(/(?:^|;\s*)sid=([\w-]+)/)?.[1];
+function setSession(res, sid) {
+  res.setHeader('Set-Cookie', `sid=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${sid ? accounts.SESSION_TTL / 1000 : 0}${BASE_URL.startsWith('https:') ? '; Secure' : ''}`);
+}
+const needUser = user => { if (!user) throw new Fail(401, 'Melde dich zuerst an.'); return user; };
+const accountActions = {
+  async register(b, c) { await accounts.register(b, c.ip); },
+  async verify(b, c) { setSession(c.res, await accounts.verify(b, c.ip)); },
+  async login(b, c) { setSession(c.res, await accounts.login(b, c.ip)); },
+  logout(b, c) { accounts.logout(c.sid); setSession(c.res, ''); },
+  async forgot(b, c) { await accounts.forgot(b, c.ip); },
+  async reset(b) { await accounts.reset(b); },
+  async password(b, c) { setSession(c.res, await accounts.changePassword(needUser(c.user), b)); },
+  async delete(b, c) { await accounts.remove(needUser(c.user), b); setSession(c.res, ''); },
+};
+const own = (o, k) => Object.hasOwn(o, k) ? o[k] : null;
+const PAGES = { '/': '/start.html', '/anmelden': '/anmelden.html', '/konto': '/konto.html' };
+
 const server = http.createServer(async (req, res) => {
   try {
     const p = new URL(req.url, 'http://x').pathname;
     const ip = text(req.headers['x-real-ip'], 60) || req.socket.remoteAddress;
     if (req.method === 'GET') {
-      if (p === '/') return sendFile(res, '/start.html');
-      if (p === '/api/config') return json(res, 200, { password: !!CREATE_PASSWORD });
+      if (own(PAGES, p)) return sendFile(res, PAGES[p]);
+      if (p === '/api/config') return json(res, 200, { registration: accounts.open(), imprint: webUrl(process.env.IMPRINT_URL), privacy: webUrl(process.env.PRIVACY_URL) });
+      if (p === '/api/account/me') {
+        const user = accounts.get(sessionId(req));
+        return json(res, 200, { user: user && { email: user.email } });
+      }
+      if (p === '/api/account/events') {
+        const user = needUser(accounts.get(sessionId(req)));
+        return json(res, 200, { items: ownedBy(user.id).sort((a, b) => b.created - a.created)
+          .map(e => ({ name: e.name, target: e.target, created: e.created, adminToken: e.adminToken, userToken: e.userToken })) });
+      }
       let m = p.match(/^\/api\/stream\/([\w-]+)$/);
       if (m) {
         const t = tokens.get(m[1]);
@@ -465,14 +501,24 @@ const server = http.createServer(async (req, res) => {
       return sendFile(res, '/fehlt.html', 404);
     }
     if (req.method === 'POST') {
-      if (p === '/api/events') return json(res, 200, await createEvent(await body(req), ip));
+      const sid = sessionId(req);
+      if (p === '/api/events') return json(res, 200, await createEvent(await body(req), ip, sid));
+      // Vor der allgemeinen Regel, sonst gälte „account“ als Event-Schlüssel
+      const a = p.match(/^\/api\/account\/(\w+)$/);
+      if (a) {
+        const fn = own(accountActions, a[1]);
+        if (!fn) throw new Fail(404, 'Nicht gefunden.');
+        const b = await body(req);
+        return json(res, 200, (await fn(b, { ip, sid, user: accounts.get(sid), res })) || { ok: true });
+      }
       const m = p.match(/^\/api\/([\w-]+)\/(\w+)$/);
       const t = m && tokens.get(m[1]);
       if (!t) throw new Fail(404, 'Dieses Event gibt es nicht mehr.');
-      const own = (o, k) => Object.hasOwn(o, k) ? o[k] : null;
       const fn = own(userActions, m[2]) || (t.admin && own(adminActions, m[2]));
       if (!fn) throw new Fail(403, 'Das darf nur der Admin.');
-      return json(res, 200, (await fn(t.ev, await body(req), { ip })) || { ok: true });
+      const b = await body(req);
+      alive(t.ev);
+      return json(res, 200, (await fn(t.ev, b, { ip, user: accounts.get(sid) })) || { ok: true });
     }
     throw new Fail(405, 'Nicht erlaubt.');
   } catch (e) {
