@@ -37,6 +37,13 @@ const quiet = (a, d) => api(a, d).catch(() => {});
 
 /* ---------- Live-Verbindung ---------- */
 let es, leaving = false;
+// Wer beim Sperren oder Link-Erneuern nicht verbunden war, erfährt es erst hier
+async function reconnect() {
+  if (leaving) return;
+  const r = await fetch(location.pathname, { cache: 'no-store' }).catch(() => null);
+  if (r && (r.status === 403 || r.status === 404)) location.reload(); // Seite „gesperrt“ oder „gibt es nicht“
+  else connect();
+}
 function connect() {
   es = new EventSource('/api/stream/' + token);
   es.onopen = () => { $('offline').hidden = true; best = -Infinity; };
@@ -51,7 +58,7 @@ function connect() {
   es.addEventListener('gone', () => { es.close(); if (!leaving) location.reload(); });
   es.onerror = () => {
     $('offline').hidden = false;
-    if (es.readyState === 2) setTimeout(connect, 3000);
+    if (es.readyState === 2) setTimeout(reconnect, 3000);
   };
 }
 

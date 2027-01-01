@@ -43,7 +43,7 @@ Ohne Schlüssel können Gäste Links einfügen; bei einer Suche öffnet sich ers
 3. Unter **APIs & Dienste > Anmeldedaten** einen **API-Schlüssel** erstellen und ihn auf die YouTube Data API v3 und die IP-Adresse des Servers beschränken.
 4. Den Schlüssel in `.env` bei `YOUTUBE_API_KEY=` eintragen und das Node-Projekt neu starten.
 
-Google erlaubt 100 Suchen pro Tag, für alle Events zusammen. Der Zähler springt um 9 Uhr früh (Mitternacht in Kalifornien) zurück. Gleiche Suchen zählen innerhalb von 24 Stunden nur einmal, pro Gerät sind 8 neue Suchen in 10 Minuten möglich und je Konto 25 am Tag (`SEARCH_PER_DAY`). Links einfügen geht immer.
+Google erlaubt 100 Suchen pro Tag, für alle Events zusammen. Der Zähler springt um 9 Uhr früh (Mitternacht in Kalifornien) zurück. Gleiche Suchen zählen innerhalb von 24 Stunden nur einmal, pro Gast sind 8 neue Suchen in 10 Minuten möglich und je Konto 25 am Tag (`SEARCH_PER_DAY`). Links einfügen geht immer.
 
 ### Alternative mit PM2
 
@@ -69,6 +69,9 @@ Entweder in aaPanel setzen oder in die Datei `.env` schreiben.
 | `MAX_EVENTS` | Events je Konto | `20` |
 | `SEARCH_PER_DAY` | Neue Suchen je Konto und Tag | `25` |
 | `IMPRINT_URL`, `PRIVACY_URL`, `TERMS_URL` | Links im Seitenfuß | leer |
+| `OPERATOR_EMAIL` | Konto, das die Betreiber-Seite `/betrieb` sehen darf | leer (Seite zu) |
+| `STREAMS_PER_IP`, `STREAMS_PER_EVENT` | Offene Gäste-Seiten je Event und IP bzw. je Event | `100`, `600` |
+| `ADD_GAP_MS` | Abstand zwischen zwei Wünschen eines Gasts in ms | `1500` |
 | `MAIL_DEV` | `1` schreibt Mails nur ins Log, nur zum Testen | aus |
 | `YOUTUBE_API_KEY` | Schlüssel für die Suche | leer |
 | `REGION` | Land für die Suche | `AT` |
@@ -99,9 +102,42 @@ Gut 10 Sekunden vor null hält die Musik an und der Countdown-Song wird im Video
 
 **Verlauf:** Nur für Admins. Gezählt wird ein Titel, sobald er zu laufen beginnt, auch wenn er danach übersprungen wird.
 
+## Betrieb
+
+**Betreiber-Seite:** `OPERATOR_EMAIL` in `.env` setzen, neu starten und mit genau dieser Adresse ein Konto anlegen. Unter `/betrieb` (Link auch unter „Meine Events“) siehst du Konten, Events, Suchverbrauch und Sicherungen und kannst sperren oder löschen. Admin- und Gäste-Links werden dort nicht gezeigt. Ein gesperrtes Event ist über beide Links zu; ein gesperrtes Konto kann sich nicht anmelden und alle seine Events sind zu.
+
+**Aufräumen:** Events, die niemand benutzt, werden gelöscht. Als Nutzung zählen Wünsche, Stimmen, Wiedergabe und Admin-Aktionen, bloßes Ansehen nicht. Nach 23 Tagen geht eine Warnmail an das Konto, nach 30 Tagen wird gelöscht. Unter „Meine Events“ steht das Datum, bei knapper Zeit mit dem Knopf „Behalten“. Ein Countdown in der Zukunft schützt; die 30 Tage zählen dann ab seinem Ende. Nach einer Warnung bleiben mindestens 7 Tage. Geht die Warnmail nicht hinaus, wartet die App bis Tag 45. Events ohne Konto und von gesperrten Konten werden ohne Mail nach 30 Tagen gelöscht. Beim ersten Start mit dieser Version beginnt die Frist für alle vorhandenen Events neu.
+
+**Link erneuern:** Unter „Meine Events“ bekommt ein Event einen neuen Gäste- oder Admin-Link. Der alte funktioniert sofort nicht mehr.
+
+**Überwachung:** `GET /api/health` antwortet mit 200, solange das Speichern klappt, sonst mit 503.
+
+**Kaputte Dateien:** Eine unlesbare Event-Datei wird beim Start nach `data/kaputt/` verschoben und auf der Betreiber-Seite genannt. Sie bleibt dort, bis du sie löschst.
+
+## Sicherung und Wiederherstellung
+
+Einmal am Tag (und kurz nach dem Start, falls es für den Tag noch keine gibt) schreibt die App `data/backups/sicherung-JJJJ-MM-TT.json.gz` mit allen Events und Konten, ohne Anmeldungen und Mail-Links. Sicherungen werden 14 Tage aufbewahrt. Klappt die Sicherung nicht, wird an dem Tag auch nichts aufgeräumt.
+
+**Diese Sicherungen liegen auf demselben Server.** Kopiere sie regelmäßig woanders hin, zum Beispiel täglich von einem anderen Rechner aus:
+
+```bash
+rsync -a benutzer@server:/www/wwwroot/musikcountdown/data/backups/ ~/musikcountdown-sicherungen/
+```
+
+Sie enthalten E-Mail-Adressen und Passwort-Hashes, also geschützt aufbewahren.
+
+Zurückspielen (das Skript schreibt nur in einen neuen oder leeren Ordner):
+
+1. Node-Projekt anhalten.
+2. `node scripts/wiederherstellen.js data/backups/sicherung-JJJJ-MM-TT.json.gz data-neu`
+3. `mv data data-alt && mv data-neu data && mv data-alt/backups data/`
+4. Dem Benutzer, unter dem die App läuft, den Ordner geben (etwa `chown -R www:www data`), dann starten.
+
+Alle müssen sich danach neu anmelden, und die 30-Tage-Frist aller Events beginnt neu. Läuft alles, `data-alt` löschen.
+
 ## Aktualisieren
 
-Dateien ersetzen, den Ordner `data` und die Datei `.env` behalten, `npm install --omit=dev`, Node-Projekt neu starten. Zur Datensicherung genügt der Ordner `data`.
+Dateien ersetzen, den Ordner `data` und die Datei `.env` behalten, `npm install --omit=dev`, Node-Projekt neu starten. Der Ordner `data` enthält alles, auch die Sicherungen.
 
 **Von der Version ohne Konten:** Vorher `data` sichern und Node 20 oder neuer einstellen. Beim ersten Start wandern die Events aus `data/events.json` nach `data/events/`, die alte Datei bleibt als `events.json.bak`. Alte Links funktionieren weiter. Wer ein altes Event seinem Konto zuordnen will, meldet sich an, öffnet den Admin-Link und tippt unter „Gäste einladen“ auf „Zu meinem Konto hinzufügen“. `CREATE_PASSWORD` wird nicht mehr verwendet.
 

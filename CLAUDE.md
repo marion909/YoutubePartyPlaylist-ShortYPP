@@ -24,7 +24,7 @@ Ursprüngliche Anforderungen:
 
 - Node.js ab 20, **einzige npm-Abhängigkeit ist `nodemailer`**, kein Build-Schritt, kein Framework
 - Live-Daten über Server-Sent Events (SSE), Befehle über `POST` mit JSON
-- Speicherung als `data/events/<id>.json` und `data/users.json` (atomar über `.tmp` und Umbenennen, 300 ms verzögert). Keine gemeinsame Datei für alle Events: Das Schreiben würde die Countdown-Schleife bremsen.
+- Speicherung als `data/events/<id>.json`, `data/users.json` und `data/state.json`, dazu `data/backups/` und `data/kaputt/` (atomar über `.tmp` und Umbenennen, 300 ms verzögert). Keine gemeinsame Datei für alle Events: Das Schreiben würde die Countdown-Schleife bremsen.
 - Genau **ein** Prozess: Der Zustand liegt im Arbeitsspeicher, PM2-Cluster geht nicht
 - Dateien aus `public/` werden beim Start in den Speicher geladen. **Nach jeder Änderung neu starten.**
 
@@ -36,6 +36,10 @@ Ursprüngliche Anforderungen:
 | `lib/mail.js` | SMTP über `nodemailer`, mit `MAIL_DEV=1` nur Log |
 | `lib/util.js` | `Fail`, `rnd`, `text`, `limiter` |
 | `lib/refresh.js` | Titel auffrischen (30-Tage-Regel) |
+| `lib/backup.js`, `scripts/wiederherstellen.js` | Tägliche Sicherung und Zurückspielen |
+| `lib/cleanup.js` | Unbenutzte Events warnen und löschen |
+| `lib/operator.js`, `public/betrieb.*` | Betreiber-Seite `/betrieb` |
+| `public/gesperrt.html` | Seite für gesperrte Events |
 | `lib/queue.js` | Reihenfolge, Stimmen, Festsetzen, Sperren (reine Funktionen) |
 | `docs/` | Vorlagen für Datenschutz und Nutzungsbedingungen |
 | `public/anmelden.*` | Anmelden, Registrieren, Bestätigen, neues Passwort |
@@ -57,14 +61,16 @@ Ursprüngliche Anforderungen:
 | `GET /` | Startseite |
 | `GET /admin/<adminToken>`, `GET /e/<userToken>` | Event-Seite |
 | `GET /anmelden`, `GET /konto` | Konto-Seiten |
+| `GET /betrieb`, `GET /api/operator/overview`, `POST /api/operator/<aktion>` | Betreiber; Aktionen `block` und `delete`; ohne Berechtigung antwortet die API mit 404 |
+| `GET /api/health` | 200 oder 503, wenn das Speichern scheitert |
 | `GET /api/config` | Registrierung offen? Links zu Impressum und Datenschutz |
 | `GET /api/account/me`, `GET /api/account/events` | Wer ist angemeldet, welche Events gehören dazu |
-| `POST /api/account/<aktion>` | `register, verify, login, logout, forgot, reset, password, delete` |
+| `POST /api/account/<aktion>` | `register, verify, login, logout, forgot, reset, password, delete, renew` |
 | `GET /api/stream/<token>` | SSE: schickt bei jeder Änderung den ganzen Zustand (`view()`) |
 | `POST /api/events` | Event anlegen (nur angemeldet) |
 | `POST /api/<token>/<aktion>` | Aktion ausführen |
 
-Aktionen für alle: `add`, `search`, `vote`, `withdraw`. Nur Admin: `skip`, `remove`, `pause`, `settings`, `plays` (Verlauf), `pin`, `unpin`, `approve`, `reject`, `ban`, `unbanAll`, `claim` (herrenloses Event dem angemeldeten Konto zuordnen), `delete` sowie vom Abspielgerät `host`, `progress`, `ended`. Neue Aktionen kommen in `userActions` oder `adminActions`; die Rechteprüfung ergibt sich daraus.
+Aktionen für alle: `add`, `search`, `vote`, `withdraw`. Nur Admin: `skip`, `remove`, `pause`, `settings`, `plays` (Verlauf), `pin`, `unpin`, `approve`, `reject`, `ban`, `unbanAll`, `claim` (herrenloses Event dem angemeldeten Konto zuordnen), `keep`, `delete` sowie vom Abspielgerät `host`, `progress`, `ended`. Neue Aktionen kommen in `userActions` oder `adminActions`; die Rechteprüfung ergibt sich daraus.
 
 `settings` nimmt auch einzelne Felder an. Neue Einstellungen brauchen: Übernahme in `settings`, Ausgabe in `view()` mit Standardwert für alte Events, Feld in `event.html`, `formKey` und `saveSettings` in `event.js`.
 
@@ -72,12 +78,23 @@ Fehler mit `throw new Fail(status, 'Text')` melden. `{ fallback: true }` blendet
 
 ### Event-Objekt
 
-`id, owner` (Konto-ID, fehlt bei alten Events), `adminToken, userToken, created, name, target` (Zeitstempel in ms oder `null` ohne Countdown), `fired` (Countdown ausgelöst), `failedTarget`, `locked`, `limit`, `approval`, `pending`, `banned`, `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
+`id, owner` (Konto-ID, fehlt bei alten Events), `adminToken, userToken, created, name, target` (Zeitstempel in ms oder `null` ohne Countdown), `fired` (Countdown ausgelöst), `failedTarget`, `locked`, `limit`, `approval`, `pending`, `banned`, `lastActive`, `warned` (Zeitpunkt der Warnmail), `blocked`, `finale` (Countdown-Song), `silvester, resume, repeat, count, voice, current, interrupted, queue, history, plays, playsRev`.
 
 - `current`: `{ playId, kind: 'song'|'finale', item, pos, at, playing, paused, logged }`. `playId` ist bei jedem Start neu und schützt vor doppelten oder verspäteten Meldungen.
 - `history`: gespielte Titel **für die Wiederholung**; wird geleert, sobald sie zurück in die Playlist wandern.
 - `plays`: **sichtbarer Verlauf**, ein Eintrag je Video mit `count` und `last`, höchstens 500. Nicht mit `history` verwechseln.
 - Ältere Events haben manche Felder nicht. Immer Standardwerte vorsehen.
+
+## Betrieb
+
+- **Nutzung** (`lastActive`): setzt der POST-Verteiler nach jeder gelungenen Aktion (`touch`), außer `NO_TOUCH`; `progress` nur bei laufender Musik. Nie in `changed()` setzen, sonst hält das Auffrischen jedes Event am Leben. Ältere Events beginnen beim ersten Laden.
+- **Täglich** (`daily`): `flush` → Sicherung → Aufräumen → Auffrischen. Ohne Sicherung kein Aufräumen.
+- **Sperren:** `isBlocked(ev)` = `ev.blocked` oder Konto gesperrt. Jeder neue Weg zu einem Event muss das prüfen, auch nach einem `await` (`stillOpen`). Nach Änderungen `applyBlock`. Ein Admin darf ein gesperrtes Event nur noch löschen.
+- **Links erneuern** geht nur angemeldet als Besitzer, nicht mit dem Admin-Link allein. Nach `await` prüft der Verteiler, ob der Link noch gilt.
+- `operator.overview` gibt nur aufgezählte Felder aus, nie Links oder Hashes.
+- `data/state.json` hält Suchzähler und YouTube-Sperre; ein kaputter Inhalt setzt sie zurück. Anmelde-Sperren liegen nur im Arbeitsspeicher.
+- Kaputte Event-Dateien wandern nach `data/kaputt/`. Eine kaputte `users.json` oder ein Lesefehler bricht den Start weiterhin ab.
+- Wunsch- und Such-Begrenzung hängen an Gast-Cookie plus IP, mit loser Grenze je IP.
 
 ## Gäste, Reihenfolge, Moderation
 
@@ -119,7 +136,7 @@ YouTube Data API v3, Schlüssel in `YOUTUBE_API_KEY`. Google erlaubt standardmä
 
 - Keine Suche beim Tippen, nur auf Knopfdruck
 - Zwischenspeicher für 24 Stunden (geht beim Neustart verloren)
-- Höchstens 8 neue Suchen je Gerät in 10 Minuten
+- Höchstens 8 neue Suchen je Gast (Cookie plus IP) in 10 Minuten, 40 je IP und Event
 - Limit nicht mit mehreren Schlüsseln oder Projekten umgehen
 
 Ohne Schlüssel oder bei erreichtem Limit erscheint ein Link zur YouTube-Suche. Links einfügen geht immer.
@@ -188,12 +205,15 @@ Nach Änderungen mindestens prüfen: Titel hinzufügen, überspringen und **jede
 7. Abgeschnittene Ziffern behoben (alte Schrift im Browser-Speicher)
 8. Aufgenommene Zählstimmen, Startseite ohne Verweise auf Events, Veröffentlichung auf GitHub
 9. Veranstalter-Konten mit E-Mail, „Meine Events“, Countdown freiwillig, erste automatische Tests
+10. Regeln und Datenschutz (ein sichtbarer Player, Zustimmung, 30-Tage-Regel)
+11. Party-Funktionen: Stimmen, Festsetzen, eigene Wünsche, Moderation
+12. Betrieb: Betreiber-Seite, Aufräumen, Sicherung, Sperren, neue Links
 
 ## Offen
 
 - Echter Mailversand ist noch nicht geprüft
-- E-Mail-Adresse eines Kontos lässt sich nicht ändern; keine Verwaltung für den Betreiber
+- E-Mail-Adresse eines Kontos lässt sich nicht ändern
 - Eigene Aufnahme fürs Mitzählen (angeboten)
 - Lizenz für den eigenen Code (noch nicht festgelegt)
-- Events werden nie automatisch gelöscht
+- Sicherungen außerhalb des Servers muss der Betreiber selbst einrichten
 - Automatische Tests für die Oberfläche fehlen

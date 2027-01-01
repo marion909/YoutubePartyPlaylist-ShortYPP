@@ -59,7 +59,7 @@ before(async () => {
   fs.mkdirSync(path.join(dir, 'events'));
   for (const name of ['ordnung', 'limit', 'freigabe', 'sperre', 'weg']) fs.writeFileSync(path.join(dir, 'events', name + '.json'), JSON.stringify(event(name)));
   server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir, MAIL_DEV: '1', BASE_URL: base, YOUTUBE_API_KEY: '', SMTP_HOST: '',
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dir, MAIL_DEV: '1', BASE_URL: base, YOUTUBE_API_KEY: '', SMTP_HOST: '', ADD_GAP_MS: '0',
       OEMBED_URL: `http://127.0.0.1:${youtube.address().port}/oembed` },
   });
   server.stdout.on('data', d => { log += d; });

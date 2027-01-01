@@ -4,8 +4,10 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { Fail, rnd, text } = require('./lib/util');
+const { Fail, rnd, text, limiter } = require('./lib/util');
 const wishes = require('./lib/queue');
+const backup = require('./lib/backup');
+const cleanup = require('./lib/cleanup');
 
 // Einstellungen aus der Datei .env (echte Umgebungsvariablen haben Vorrang)
 try {
@@ -31,6 +33,10 @@ const HOLD_MS = 10500; // so lange vor null wird angehalten und der Countdown-So
 const LATE_MS = 5 * 60e3;
 const MAX_PENDING = 50;
 const PUSH_GAP = 200; // ms; viele Stimmen werden gebündelt verschickt
+// Live-Verbindungen von Gästen. Großzügig: Auf einer Feier teilen sich alle dieselbe IP.
+const STREAMS_PER_IP = Number(process.env.STREAMS_PER_IP) || 100;  // je Event
+const STREAMS_PER_EVENT = Number(process.env.STREAMS_PER_EVENT) || 600;
+const ADD_GAP = Number(process.env.ADD_GAP_MS ?? 1500); // Abstand zwischen zwei Wünschen eines Gasts
 const PUBLIC = path.join(__dirname, 'public');
 
 /* ---------- Speicher ---------- */
@@ -54,6 +60,7 @@ function register(ev) {
   }
   ev.pending ||= [];
   ev.banned ||= [];
+  if (!ev.lastActive) { ev.lastActive = Date.now(); store.saveEvent(ev); } // Bestand: die 30 Tage beginnen jetzt
   events.set(ev.id, ev);
   tokens.set(ev.adminToken, { ev, admin: true });
   tokens.set(ev.userToken, { ev, admin: false });
@@ -67,7 +74,7 @@ const ownedBy = userId => [...events.values()].filter(ev => ev.owner === userId)
 function dropEvent(ev) {
   const l = live.get(ev.id);
   clearTimeout(l.timer);
-  for (const c of l.clients) { c.res.write('event: gone\ndata: {}\n\n'); c.res.end(); }
+  closeStreams(ev);
   tokens.delete(ev.adminToken); tokens.delete(ev.userToken);
   live.delete(ev.id); events.delete(ev.id);
   store.removeEvent(ev.id);
@@ -82,6 +89,23 @@ const accounts = require('./lib/accounts')({
   open: process.env.REGISTRATION !== 'off',
   onDelete: userId => ownedBy(userId).forEach(dropEvent),
 });
+
+/* ---------- Sperren ---------- */
+const isBlocked = ev => !!ev.blocked || !!accounts.byId(ev.owner)?.blocked;
+const blockedFail = () => new Fail(403, 'Dieses Event ist gesperrt.');
+// Offene Seiten trennen; sie laden neu und sehen, was jetzt gilt
+function closeStreams(ev, which = () => true) {
+  const l = live.get(ev.id);
+  for (const c of l.clients) if (which(c)) { c.res.write('event: gone\ndata: {}\n\n'); c.res.end(); l.clients.delete(c); }
+}
+function applyBlock(ev) { // nach jedem Sperren oder Entsperren
+  if (isBlocked(ev)) {
+    const l = live.get(ev.id);
+    clearTimeout(l.timer); l.timer = null; l.hostId = null; l.online = false;
+    closeStreams(ev);
+  }
+  store.saveEvent(ev);
+}
 
 /* ---------- Hilfen ---------- */
 function shortToken(len = 10) {
@@ -140,13 +164,26 @@ async function lookup(raw) {
    gleiche Suchen aus dem Zwischenspeicher beantworten, pro Gerät begrenzen. */
 const SEARCH_TTL = 24 * 3600e3;
 const searches = new Map();   // Suchtext -> { t, result: Promise }
-const searchHits = new Map(); // Gerät -> Zeiten
-let quotaBlock = 0;
+const deviceSearches = limiter(8, 10 * 60e3), ipSearches = limiter(40, 10 * 60e3);
+const dailySearches = limiter(SEARCH_PER_DAY, 86400e3);
+// Zähler, die ein Neustart nicht zurücksetzen darf
+const saved = store.loadState();
+let quotaBlock = Number(saved.quotaBlock) || 0;
+dailySearches.load(saved.searches);
+// Googles Tag beginnt um Mitternacht in Kalifornien
+const googleDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+let calls = saved.calls?.day === googleDay() ? saved.calls : { day: googleDay(), n: 0 };
+const saveCounters = () => store.saveState(() => ({ quotaBlock, calls, searches: dailySearches.dump() }));
 const quotaFail = () => new Fail(503, 'Die Suche hat ihr Tageslimit erreicht. Such direkt auf YouTube und füg den Link hier ein.', { fallback: true });
 const decode = s => String(s ?? '').replace(/&(?:#(\d+)|(amp|lt|gt|quot|apos));/g,
   (_, n, w) => n ? String.fromCodePoint(Math.min(+n, 0x10ffff)) : { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[w]);
 
 async function ytApi(kind, params) {
+  if (kind === 'search') {
+    if (calls.day !== googleDay()) calls = { day: googleDay(), n: 0 };
+    calls.n++;
+    saveCounters();
+  }
   let r;
   try {
     r = await fetch(`${YT_API}/${kind}?${new URLSearchParams(params)}`, { headers: { 'X-Goog-Api-Key': YT_KEY }, signal: AbortSignal.timeout(8000) });
@@ -154,7 +191,7 @@ async function ytApi(kind, params) {
   const j = await r.json().catch(() => ({}));
   if (r.ok) return j;
   const reason = j.error?.errors?.[0]?.reason || '';
-  if (r.status === 429 || /quota|rateLimit/i.test(reason)) { quotaBlock = Date.now() + 10 * 60e3; throw quotaFail(); }
+  if (r.status === 429 || /quota|rateLimit/i.test(reason)) { quotaBlock = Date.now() + 10 * 60e3; saveCounters(); throw quotaFail(); }
   console.error('YouTube-Suche:', r.status, reason, j.error?.message || '');
   throw new Fail(502, 'Die Suche funktioniert gerade nicht. Such direkt auf YouTube und füg den Link hier ein.', { fallback: true });
 }
@@ -303,6 +340,7 @@ function changed(ev, soft) { alive(ev); store.saveEvent(ev); push(ev, soft); }
 setInterval(() => {
   const now = Date.now();
   for (const ev of events.values()) {
+    if (isBlocked(ev)) continue;
     if (countdown(ev, now)) changed(ev);
     const l = live.get(ev.id);
     if (l.online && now - l.hostSeen > 20e3) { l.online = false; push(ev); }
@@ -322,8 +360,7 @@ function parseTarget(v) {
 const linkOf = f => f ? `https://www.youtube.com/watch?v=${f.videoId}${f.start ? '&t=' + f.start : ''}` : '';
 
 const createHits = new Map();
-setInterval(() => { createHits.clear(); searchHits.clear(); }, 3600e3).unref();
-const dailySearches = require('./lib/util').limiter(SEARCH_PER_DAY, 86400e3);
+setInterval(() => createHits.clear(), 3600e3).unref();
 
 const checkRoom = userId => {
   if (ownedBy(userId).length >= MAX_EVENTS) throw new Fail(400, `Du hast schon ${MAX_EVENTS} Events. Lösch zuerst eines unter „Meine Events“.`);
@@ -345,7 +382,7 @@ async function createEvent(b, ip, sid) {
   checkRoom(user.id); // erst jetzt, damit gleichzeitige Anfragen die Grenze nicht umgehen
   const ev = {
     id: rnd(9), owner: user.id, adminToken: rnd(18), userToken: shortToken(), created: Date.now(), name, target, fired: false,
-    finale, silvester: !!b.silvester, resume: true, repeat: true, current: null, interrupted: null, queue: [], history: [],
+    finale, lastActive: Date.now(), silvester: !!b.silvester, resume: true, repeat: true, current: null, interrupted: null, queue: [], history: [],
   };
   accounts.accept(user);
   register(ev);
@@ -353,8 +390,13 @@ async function createEvent(b, ip, sid) {
   return { adminToken: ev.adminToken, userToken: ev.userToken };
 }
 
-const lastAdd = new Map(); // Gerät -> Zeit
+// Je Gast (Cookie) ein kurzer Abstand; die lose Grenze je IP fängt ab, wer Cookies wechselt
+const lastAdd = new Map(); // Gast -> Zeit
 setInterval(() => { for (const [k, t] of lastAdd) if (Date.now() - t > 60e3) lastAdd.delete(k); }, 60e3).unref();
+const ipAdds = limiter(60, 60e3);
+const guestKey = (ev, ctx) => `${ev.id} ${ctx.who} ${ctx.ip}`;
+// Während eine Anfrage wartet, kann gelöscht oder gesperrt worden sein
+function stillOpen(ev) { alive(ev); if (isBlocked(ev)) throw blockedFail(); }
 
 // Was Gäste dürfen; Admins sind von Sperre, Limit und Freigabe ausgenommen
 function mayWish(ev, ctx) {
@@ -388,12 +430,12 @@ const userActions = {
     let hit = searches.get(q);
     if (!hit || now - hit.t > SEARCH_TTL) {
       if (now < quotaBlock) throw quotaFail();
-      const key = ev.id + text(b.device, 40) + ctx.ip;
-      const times = (searchHits.get(key) || []).filter(t => now - t < 10 * 60e3);
-      if (times.length >= 8) throw new Fail(429, 'Du hast viel gesucht. Warte ein paar Minuten oder such direkt auf YouTube.', { fallback: true });
+      const key = guestKey(ev, ctx), ipKey = `${ev.id} ${ctx.ip}`;
+      if (deviceSearches.full(key) || ipSearches.full(ipKey)) throw new Fail(429, 'Du hast viel gesucht. Warte ein paar Minuten oder such direkt auf YouTube.', { fallback: true });
       // Das Tageslimit von Google gilt für alle; kein Konto soll es allein verbrauchen
       if (!dailySearches.take(ev.owner || ev.id)) throw new Fail(429, 'Für heute ist das Suchlimit erreicht. Such direkt auf YouTube und füg den Link hier ein.', { fallback: true });
-      times.push(now); searchHits.set(key, times);
+      deviceSearches.add(key); ipSearches.add(ipKey);
+      saveCounters();
       hit = { t: now, result: searchYouTube(q) };
       searches.delete(q); searches.set(q, hit);
       if (searches.size > 500) searches.delete(searches.keys().next().value);
@@ -402,12 +444,12 @@ const userActions = {
     return { items: await hit.result };
   },
   async add(ev, b, ctx) {
-    const key = ev.id + text(b.device, 40) + ctx.ip;
-    if (Date.now() - (lastAdd.get(key) || 0) < 1500) throw new Fail(429, 'Kurz warten, dann den nächsten Titel hinzufügen.');
+    const key = guestKey(ev, ctx), ipKey = `${ev.id} ${ctx.ip}`;
+    if (Date.now() - (lastAdd.get(key) || 0) < ADD_GAP || ipAdds.full(ipKey)) throw new Fail(429, 'Kurz warten, dann den nächsten Titel hinzufügen.');
     checkWish(ev, ctx);
-    lastAdd.set(key, Date.now());
+    lastAdd.set(key, Date.now()); ipAdds.add(ipKey);
     const v = await lookup(b.url);
-    alive(ev);
+    stillOpen(ev);
     checkWish(ev, ctx); // inzwischen kann sich alles geändert haben
     // Eine festgesetzte Wiederholung zählt als „steht schon drin“, sonst könnte ein Wunsch sie verdrängen
     if (ev.queue.some(i => i.videoId === v.videoId && (!i.again || i.pin))) throw new Fail(409, 'Dieser Titel steht schon in der Playlist.');
@@ -511,6 +553,7 @@ const adminActions = {
     if ('locked' in b) upd.locked = !!b.locked;
     if ('approval' in b) upd.approval = !!b.approval;
     if ('limit' in b) upd.limit = Math.min(20, Math.max(0, Math.trunc(Number(b.limit)) || 0));
+    stillOpen(ev);
     Object.assign(ev, upd);
     if ('finale' in upd) delete ev.failedTarget;
     if ('target' in upd || 'finale' in upd) cancelHold(ev); // die Schleife hält bei Bedarf neu an
@@ -535,6 +578,7 @@ const adminActions = {
       if (drift > 2 || playing !== cur.playing) tell = true;
       if (playing && !cur.logged) { cur.logged = true; logPlay(ev, cur.item); tell = true; }
       cur.pos = Math.max(0, b.pos); cur.at = Date.now(); cur.playing = playing;
+      if (playing) touch(ev);
       store.saveEvent(ev);
     }
     if (tell) push(ev);
@@ -556,8 +600,12 @@ const adminActions = {
     ev.owner = ctx.user.id;
     changed(ev);
   },
+  keep() {}, // „Behalten“ unter „Meine Events“: Jede Aktion zählt als Nutzung
   delete(ev) { dropEvent(ev); },
 };
+// Bloßes Ansehen zählt nicht als Nutzung
+const NO_TOUCH = new Set(['plays', 'search', 'progress', 'delete']);
+function touch(ev) { ev.lastActive = Date.now(); delete ev.warned; store.saveEvent(ev); }
 
 /* ---------- HTTP ---------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.mp3': 'audio/mpeg' };
@@ -616,9 +664,36 @@ const accountActions = {
   async reset(b) { await accounts.reset(b); },
   async password(b, c) { setSession(c.res, await accounts.changePassword(needUser(c.user), b)); },
   async delete(b, c) { await accounts.remove(needUser(c.user), b); setSession(c.res, ''); },
+  // Neuer Gäste- oder Admin-Link, falls einer in falsche Hände geraten ist. Nur mit Anmeldung:
+  // Wer bloß den Admin-Link hat, darf den Besitzer nicht aussperren.
+  renew(b, c) {
+    const user = needUser(c.user), ev = events.get(b.id);
+    if (!ev || ev.owner !== user.id) throw new Fail(404, 'Dieses Event gibt es nicht mehr.');
+    if (isBlocked(ev)) throw blockedFail();
+    if (b.which !== 'admin' && b.which !== 'guest') throw new Fail(400, 'Ungültige Anfrage.');
+    const admin = b.which === 'admin', field = admin ? 'adminToken' : 'userToken';
+    tokens.delete(ev[field]);
+    ev[field] = admin ? rnd(18) : shortToken();
+    tokens.set(ev[field], { ev, admin });
+    if (admin) Object.assign(live.get(ev.id), { hostId: null, online: false });
+    closeStreams(ev, cl => cl.admin === admin);
+    touch(ev);
+    push(ev);
+    return { adminToken: ev.adminToken, userToken: ev.userToken };
+  },
 };
+const operator = require('./lib/operator')({
+  email: process.env.OPERATOR_EMAIL, accounts, events, live, isBlocked, setBlocked: applyBlock, drop: dropEvent,
+  usage: () => ({
+    today: calls.day === googleDay() ? calls.n : 0, limit: 100, perAccount: SEARCH_PER_DAY,
+    accounts: dailySearches.keys().map(k => ({ email: accounts.byId(k)?.email || 'Events ohne Konto', n: dailySearches.count(k) })).filter(a => a.n),
+  }),
+  backups: () => backup.list(DATA_DIR), broken: store.broken, healthy: store.healthy,
+});
+// Wer nicht Betreiber ist, erfährt nicht, dass es diese Adressen gibt
+const needOperator = user => { if (!operator.is(user)) throw new Fail(404, 'Nicht gefunden.'); return user; };
 const own = (o, k) => Object.hasOwn(o, k) ? o[k] : null;
-const PAGES = { '/': '/start.html', '/anmelden': '/anmelden.html', '/konto': '/konto.html' };
+const PAGES = { '/': '/start.html', '/anmelden': '/anmelden.html', '/konto': '/konto.html', '/betrieb': '/betrieb.html' };
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -629,21 +704,29 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/config') return json(res, 200, { registration: accounts.open(), imprint: webUrl(process.env.IMPRINT_URL), privacy: webUrl(process.env.PRIVACY_URL), terms: webUrl(process.env.TERMS_URL) });
       if (p === '/api/account/me') {
         const user = accounts.get(sessionId(req));
-        return json(res, 200, { user: user && { email: user.email, accepted: !!user.accepted } });
+        return json(res, 200, { user: user && { email: user.email, accepted: !!user.accepted, ...(operator.is(user) && { operator: true }) } });
       }
+      if (p === '/api/health') return json(res, store.healthy() ? 200 : 503, { ok: store.healthy() });
+      if (p === '/api/operator/overview') return json(res, 200, operator.overview(needOperator(accounts.get(sessionId(req)))));
       if (p === '/api/account/events') {
         const user = needUser(accounts.get(sessionId(req)));
         return json(res, 200, { items: ownedBy(user.id).sort((a, b) => b.created - a.created)
-          .map(e => ({ name: e.name, target: e.target, created: e.created, adminToken: e.adminToken, userToken: e.userToken })) });
+          .map(e => ({ id: e.id, name: e.name, target: e.target, created: e.created, adminToken: e.adminToken, userToken: e.userToken,
+            expires: cleanup.expires(e), warned: !!e.warned, blocked: isBlocked(e) })) });
       }
       let m = p.match(/^\/api\/stream\/([\w-]+)$/);
       if (m) {
         const t = tokens.get(m[1]);
         if (!t) return json(res, 404, { error: 'Dieses Event gibt es nicht mehr.' });
+        if (isBlocked(t.ev)) throw blockedFail();
+        const l = live.get(t.ev.id);
+        if (!t.admin) { // Admins kommen immer hinein
+          const guests = [...l.clients].filter(c => !c.admin);
+          if (guests.length >= STREAMS_PER_EVENT || guests.filter(c => c.ip === ip).length >= STREAMS_PER_IP) throw new Fail(429, 'Zu viele offene Verbindungen.');
+        }
         const who = guestId(t.ev, giveGuestCookie(req, res));
         res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
-        const c = { res, admin: t.admin, who };
-        const l = live.get(t.ev.id);
+        const c = { res, admin: t.admin, who, ip };
         l.clients.add(c);
         res.write('retry: 2000\n' + message(JSON.stringify(view(t.ev, t.admin)), t.ev, c));
         res.on('close', () => l.clients.delete(c));
@@ -654,6 +737,7 @@ const server = http.createServer(async (req, res) => {
         const t = tokens.get(m[2]);
         const ok = t && t.admin === (m[1] === 'admin');
         if (!ok) return sendFile(res, '/fehlt.html', 404);
+        if (isBlocked(t.ev)) return sendFile(res, '/gesperrt.html', 403);
         giveGuestCookie(req, res);
         // Aussehen gleich mitschicken, damit beim Laden nichts umspringt
         const html = files.get('/event.html').toString();
@@ -673,14 +757,27 @@ const server = http.createServer(async (req, res) => {
         const b = await body(req);
         return json(res, 200, (await fn(b, { ip, sid, user: accounts.get(sid), res })) || { ok: true });
       }
+      const o = p.match(/^\/api\/operator\/(\w+)$/);
+      if (o) {
+        const fn = own(operator.actions, o[1]);
+        if (!fn) throw new Fail(404, 'Nicht gefunden.');
+        const b = await body(req);
+        fn(b, needOperator(accounts.get(sid)));
+        return json(res, 200, { ok: true });
+      }
       const m = p.match(/^\/api\/([\w-]+)\/(\w+)$/);
       const t = m && tokens.get(m[1]);
       if (!t) throw new Fail(404, 'Dieses Event gibt es nicht mehr.');
       const fn = own(userActions, m[2]) || (t.admin && own(adminActions, m[2]));
       if (!fn) throw new Fail(403, 'Das darf nur der Admin.');
       const b = await body(req);
-      alive(t.ev);
-      return json(res, 200, (await fn(t.ev, b, { ip, user: accounts.get(sid), admin: t.admin, who: guestId(t.ev, guestCookie(req)) })) || { ok: true });
+      // Während des Wartens kann der Link erneuert oder das Event gelöscht worden sein
+      if (tokens.get(m[1]) !== t) throw new Fail(404, 'Dieses Event gibt es nicht mehr.');
+      // Ein gesperrtes Event darf sein Admin noch löschen, sonst nichts
+      if (isBlocked(t.ev) && m[2] !== 'delete') throw blockedFail();
+      const result = await fn(t.ev, b, { ip, user: accounts.get(sid), admin: t.admin, who: guestId(t.ev, guestCookie(req)) });
+      if (!NO_TOUCH.has(m[2]) && events.get(t.ev.id) === t.ev) touch(t.ev);
+      return json(res, 200, result || { ok: true });
     }
     throw new Fail(405, 'Nicht erlaubt.');
   } catch (e) {
@@ -690,8 +787,18 @@ const server = http.createServer(async (req, res) => {
   }
 });
 const refresh = require('./lib/refresh')({ events, fetchVideo, changed });
-const runRefresh = () => refresh().catch(e => console.error('Auffrischen fehlgeschlagen:', e.message));
-setTimeout(runRefresh, Number(process.env.REFRESH_DELAY_MS) || 60e3).unref();
-setInterval(runRefresh, 86400e3).unref();
+const tidy = cleanup({ events, userOf: accounts.byId, mail, baseUrl: BASE_URL, save: store.saveEvent, drop: dropEvent });
+// Täglich: erst sichern, dann aufräumen, dann auffrischen. Ohne Sicherung wird nichts gelöscht.
+async function daily() {
+  try {
+    store.flush();
+    if (!store.healthy()) throw new Error('Speichern klappt nicht');
+    await backup.run(DATA_DIR);
+    await tidy().catch(e => console.error('Aufräumen fehlgeschlagen:', e.message));
+  } catch (e) { console.error('Sicherung fehlgeschlagen:', e.message); }
+  await refresh().catch(e => console.error('Auffrischen fehlgeschlagen:', e.message));
+}
+setTimeout(daily, Number(process.env.REFRESH_DELAY_MS) || 60e3).unref();
+setInterval(daily, 86400e3).unref();
 
 server.listen(PORT, HOST, () => console.log(`Musikcountdown läuft auf Port ${PORT}`));

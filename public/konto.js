@@ -7,6 +7,30 @@ function fail(x) {
 }
 function el(tag, textContent, props) { return Object.assign(document.createElement(tag), { textContent }, props); }
 
+const day = t => new Date(t).toLocaleDateString('de-AT', { day: 'numeric', month: 'long', year: 'numeric' });
+const SOON = 10 * 86400e3;
+
+// Neuer Link, falls einer in falsche Hände geraten ist
+function renewal(ev) {
+  const box = el('details', '', {});
+  const row = el('div', '', { className: 'row' });
+  for (const [which, label, warning] of [
+    ['guest', 'Neuer Gäste-Link', 'Der alte Gäste-Link und gedruckte QR-Codes funktionieren dann nicht mehr. Deine Gäste brauchen den neuen Link.'],
+    ['admin', 'Neuer Admin-Link', 'Der alte Admin-Link funktioniert dann nicht mehr. Spielt gerade ein Gerät die Musik ab, hört es auf.'],
+  ]) {
+    const btn = el('button', label, { className: 'quiet' });
+    btn.onclick = async () => {
+      if (!confirm(`${warning}\n\nJetzt erneuern?`)) return;
+      btn.disabled = true;
+      try { await call('/api/account/renew', { id: ev.id, which }); await load(); }
+      catch (x) { btn.disabled = false; fail(x); }
+    };
+    row.append(btn);
+  }
+  box.append(el('summary', 'Link erneuern'), row);
+  return box;
+}
+
 function card(ev) {
   const li = el('li', '', { className: 'panel' });
   const when = ev.target ? 'Countdown bis ' + new Date(ev.target).toLocaleString('de-AT', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Uhr' : 'Ohne Countdown';
@@ -24,8 +48,26 @@ function card(ev) {
     try { await call(`/api/${ev.adminToken}/delete`, {}); await load(); }
     catch (x) { del.disabled = false; fail(x); }
   };
-  row.append(el('a', 'Verwalten', { className: 'button', href: '/admin/' + ev.adminToken }), copy, del);
-  li.append(el('h2', ev.name), el('p', when, { className: 'meta' }), row);
+  li.append(el('h2', ev.name), el('p', when, { className: 'meta' }));
+  if (ev.blocked) {
+    row.append(del);
+    li.append(el('p', 'Vom Betreiber gesperrt. Beide Links sind derzeit zu.', { className: 'error' }), row);
+    return li;
+  }
+  const soon = ev.warned || ev.expires - Date.now() < SOON;
+  li.append(el('p', soon ? `Wird am ${day(ev.expires)} gelöscht, wenn du es nicht behältst.` : `Ohne Nutzung wird es am ${day(ev.expires)} gelöscht.`, { className: soon ? 'error' : 'meta' }));
+  row.append(el('a', 'Verwalten', { className: 'button', href: '/admin/' + ev.adminToken }), copy);
+  if (soon) {
+    const keep = el('button', 'Behalten', { className: 'primary' });
+    keep.onclick = async () => {
+      keep.disabled = true;
+      try { await call(`/api/${ev.adminToken}/keep`, {}); await load(); }
+      catch (x) { keep.disabled = false; fail(x); }
+    };
+    row.append(keep);
+  }
+  row.append(del);
+  li.append(row, renewal(ev));
   return li;
 }
 async function load() {
@@ -52,6 +94,7 @@ $('logout').onclick = () => call('/api/account/logout', {}).then(() => { locatio
     const { user } = await call('/api/account/me');
     if (!user) return toLogin();
     $('who').textContent = 'Angemeldet als ' + user.email;
+    $('operator').hidden = !user.operator;
     document.querySelector('main').hidden = false;
     await load();
   } catch (x) { document.querySelector('main').hidden = false; fail(x); }

@@ -136,6 +136,9 @@ details>button,details>p{margin-top:1rem}
 .account{max-width:30rem;margin:0 auto;padding:1.6rem 1.25rem 2rem;display:grid;gap:1.1rem}
 .account.wide{max-width:44rem}.account h1{font-size:2.2rem;line-height:1.05;font-weight:800}
 .account p{margin:0}#events{display:grid;gap:.8rem}#events .meta{margin:.3rem 0 .9rem}
+#events .error{margin:0 0 .9rem}#events details{margin-top:.8rem}#events details .row{margin-top:.7rem}
+#content{display:grid;gap:1.1rem}#content h2{font-size:1.2rem;margin-bottom:.5rem}
+.ops{display:grid;gap:.6rem}.ops li{display:grid;gap:.5rem;overflow-wrap:anywhere}.ops h3{font-size:1.05rem}
 .links{display:flex;flex-wrap:wrap;gap:1.2rem}
 a.button{display:inline-flex;align-items:center;justify-content:center;border-radius:10px;padding:.65rem 1.05rem;min-height:46px;font-weight:650;text-decoration:none;background:var(--akzent);color:var(--auf-akzent)}
 a.button.quiet{background:var(--linie);color:var(--hell)}
